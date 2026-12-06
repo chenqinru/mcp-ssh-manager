@@ -78,6 +78,8 @@ jobs:
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
         run: |
           if [ -z "$CSC_LINK$CSC_KEY_PASSWORD$NOTARY_KEY$APPLE_API_KEY_ID$APPLE_API_ISSUER" ]; then
+            # electron-builder treats an empty CSC_LINK as a relative certificate path.
+            unset CSC_LINK CSC_KEY_PASSWORD
             echo 'signing=adhoc' >> "$GITHUB_OUTPUT"
             npm run build:mac -- --publish never -c.mac.identity=- -c.mac.notarize=false -c.dmg.sign=false
           else
@@ -143,6 +145,7 @@ jobs:
               exit 1
             fi
           else
+            unset WIN_CSC_LINK WIN_CSC_KEY_PASSWORD
             echo 'signing=unsigned' >> "$GITHUB_OUTPUT"
             npm run build:win -- --publish never -c.win.signExecutable=false
             exit 0

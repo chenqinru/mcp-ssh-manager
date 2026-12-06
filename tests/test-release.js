@@ -30,7 +30,7 @@ try {
   for (const [platform, suffixes, feed] of [
     ['darwin', ['arm64.zip', 'x64.zip', 'arm64.dmg', 'x64.dmg'], 'latest-mac.yml'],
     ['win32', ['setup.exe'], 'latest.yml'],
-    ['linux', ['x64.AppImage', 'x64.deb'], 'latest-linux.yml'],
+    ['linux', ['x86_64.AppImage', 'amd64.deb'], 'latest-linux.yml'],
   ]) {
     const dir = path.join(scratch, platform);
     fs.mkdirSync(dir);
@@ -56,6 +56,11 @@ try {
   incompleteManifest.files = incompleteManifest.files.filter(file => !file.name.endsWith('.deb'));
   fs.writeFileSync(linuxManifestPath, JSON.stringify(incompleteManifest));
   assert.throws(() => verifyArtifacts(scratch, version), /Missing .deb/);
+  const unsafeManifest = JSON.parse(linuxManifestText);
+  const appImage = unsafeManifest.files.find(file => file.name.endsWith('.AppImage'));
+  appImage.name = `nested/../${appImage.name}`;
+  fs.writeFileSync(linuxManifestPath, JSON.stringify(unsafeManifest));
+  assert.throws(() => verifyArtifacts(scratch, version), /safe filename/);
   fs.writeFileSync(linuxManifestPath, linuxManifestText);
 
   const victim = files.find(file => file.endsWith('.dmg'));

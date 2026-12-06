@@ -14,9 +14,9 @@ function conflict(message) {
   return Object.assign(new Error(message), { code: 'UPDATE_CONFLICT' });
 }
 
-function assetName(version, platform, arch) {
+function assetName(version, platform, arch, appImageSuffix) {
   const suffix = platform === 'darwin' ? `${arch}.zip`
-    : platform === 'win32' ? 'setup.exe' : `${arch}.AppImage`;
+    : platform === 'win32' ? 'setup.exe' : appImageSuffix;
   return `${APP_ARTIFACT}-${version}-${suffix}`;
 }
 
@@ -60,7 +60,7 @@ export async function createSelfUpdater({
   launch = launchUpdate,
 } = {}) {
   const engineModule = name => import(pathToFileURL(path.join(engineRoot, 'src', name)).href);
-  const [{ findRelease }, { RELEASES_PAGE }, { readManifest, download }] = await Promise.all([
+  const [{ findRelease }, { RELEASES_PAGE }, { readManifest, download, LINUX_X64_APPIMAGE_SUFFIX }] = await Promise.all([
     engineModule('release-check.js'), engineModule('project-info.js'), engineModule('desktop-install.js'),
   ]);
   const root = new URL(downloadRoot || `${RELEASES_PAGE}/download/`);
@@ -155,7 +155,7 @@ export async function createSelfUpdater({
           tempDir = await fs.mkdtemp(path.join(tmpRoot, 'ssh-manager-update-'));
           await fs.chmod(tempDir, 0o700);
           const base = new URL(`v${encodeURIComponent(version)}/`, root);
-          const name = assetName(version, platform, arch);
+          const name = assetName(version, platform, arch, LINUX_X64_APPIMAGE_SUFFIX);
           const files = await readManifest(base, version, platform, allowLoopbackHttp, abort.signal);
           const matches = files.filter(item => item?.name === name);
           const entry = matches[0];

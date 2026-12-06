@@ -62,6 +62,7 @@ const LINUX_BINARY = 'ssh-manager-desktop';
 
 /** Where the AppImage route installs to, under the home directory. */
 const APPIMAGE_NAME = 'SSH-Manager.AppImage';
+export const LINUX_X64_APPIMAGE_SUFFIX = 'x86_64.AppImage';
 
 /** A manifest is a few hundred bytes; anything this large is not one. */
 const MANIFEST_LIMIT_BYTES = 1024 * 1024;
@@ -273,7 +274,7 @@ function releaseTarget(platform, arch, env, expectedMacTeamId) {
     // terminal where the password can be typed.
     return findOnPath('apt-get', env, platform)
       ? { suffix: 'amd64.deb', kind: 'deb', method: 'terminal' }
-      : { suffix: 'x86_64.AppImage', kind: 'appimage', method: 'auto' };
+      : { suffix: LINUX_X64_APPIMAGE_SUFFIX, kind: 'appimage', method: 'auto' };
   }
   return null;
 }

@@ -37,7 +37,7 @@ function readArtifacts(directory, version, expectedCommit) {
     if (expectedCommit) assert.equal(manifest.commit, expectedCommit, 'Git tag changed after the build');
     validateArtifactNames(manifest.files.map(item => item.name), version, platform);
     for (const item of manifest.files) {
-      assert.match(item.name, /^[A-Za-z0-9][A-Za-z0-9.-]*$/, 'Artifact must be a safe filename');
+      assert.match(item.name, /^[A-Za-z0-9][A-Za-z0-9._-]*$/, 'Artifact must be a safe filename');
       const file = path.join(directory, item.name);
       assert.ok(!files.has(file), `Duplicate release artifact: ${item.name}`);
       // Check the size and digest of the same read.

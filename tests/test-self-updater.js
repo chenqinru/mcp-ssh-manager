@@ -10,6 +10,7 @@ import { RELEASES_API, RELEASES_PAGE } from '../src/project-info.js';
 const home = await fs.mkdtemp(path.join(os.tmpdir(), 'self-updater-test-'));
 const version = '4.4.7-tssh.2';
 const asset = `SSH-Manager-${version}-setup.exe`;
+const appImage = `SSH-Manager-${version}-x86_64.AppImage`;
 const content = Buffer.from('The contents of a fixture installer');
 const hash = data => createHash('sha256').update(data).digest('hex');
 const manifest = () => ({ version, platform: 'win32', files: [{ name: asset, size: content.length, sha256: hash(content) }] });
@@ -40,7 +41,13 @@ const server = http.createServer((req, res) => {
     res.setHeader('content-type', 'application/json');
     return res.end(JSON.stringify(value));
   }
-  if (req.url.endsWith(asset)) {
+  if (req.url.endsWith('release-manifest-linux.json')) {
+    res.setHeader('content-type', 'application/json');
+    return res.end(JSON.stringify({
+      version, platform: 'linux', files: [{ ...valid.files[0], name: appImage }],
+    }));
+  }
+  if (req.url.endsWith(asset) || req.url.endsWith(appImage)) {
     const part = Math.floor(content.length / 2);
     res.write(content.subarray(0, part));
     // No Content-Length: the streaming meter must still handle early EOF or extra bytes.
@@ -108,6 +115,23 @@ try {
     await fs.rm(launched[0].tempDir, { recursive: true });
   }
   console.log('✓ metadata, streaming progress, explicit install, duplicate protection and detached file ownership');
+
+  {
+    requested = [];
+    const { updater } = await fixture({
+      platform: 'linux',
+      resolveTarget: () => ({ supported: true, kind: 'appimage', path: '/tmp/old.AppImage' }),
+    });
+    await updater.check();
+    await updater.download();
+    assert.equal(updater.snapshot().status, 'ready');
+    assert.deepEqual(requested.slice(1), [
+      `/download/v${version}/release-manifest-linux.json`,
+      `/download/v${version}/${appImage}`,
+    ]);
+    await updater.dispose();
+  }
+  console.log('✓ Linux x64 uses the release AppImage filename emitted by electron-builder');
 
   for (const [mode, expected] of [
     ['tampered', /SHA-256/],

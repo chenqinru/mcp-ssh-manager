@@ -178,17 +178,21 @@ export async function runSmokeTest({ app, BrowserWindow, Menu, url, root, localS
     assert.equal(agents.engines.app.version, app.getVersion());
     await verifyEngineAnswers(own, { stage });
   }
-  // The packaged application exposes its release notice state without calling
-  // GitHub during a smoke test.
+  // Probe the packaged updater without networking or staging an installation.
+  for (const file of ['self-updater.mjs', 'update-platform.mjs', 'update-helper.sh', 'update-helper.ps1']) {
+    assert.ok(fs.existsSync(path.join(app.getAppPath(), file)), `the package includes ${file}`);
+  }
   const updates = await fetch(`${base.origin}/api/app-update${base.search}`);
   assert.equal(updates.status, 200, 'the packaged application reports its updates');
   const snapshot = await updates.json();
   assert.equal(snapshot.currentVersion, app.getVersion());
   assert.equal(snapshot.status, 'idle');
   assert.equal(snapshot.channel, app.getVersion().split('+')[0].includes('-') ? 'preview' : 'stable');
-  for (const action of ['download', 'install']) {
+  assert.equal(snapshot.supported, false, 'updates are disabled during a smoke test');
+  assert.equal(snapshot.releases, 'https://github.com/chenqinru/mcp-ssh-manager/releases');
+  for (const action of ['check', 'download', 'install']) {
     const disabled = await fetch(`${base.origin}/api/app-update/${action}${base.search}`, { method: 'POST' });
-    assert.equal(disabled.status, 404, `the packaged app cannot ${action} upgrades`);
+    assert.equal(disabled.status, 409, `${action} must be disabled during a smoke test`);
   }
   // The progress file is written from what the application itself knows, never
   // from what a response said (the check above is what proves they agree).

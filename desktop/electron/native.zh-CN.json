@@ -52,5 +52,13 @@
   "SSH Manager could not start": "SSH Manager 无法启动",
   "The application is missing part of itself. This is a packaging fault, not something you can fix here — please report it with this message.": "应用缺少部分组件。这是打包问题，无法在此修复，请附上此消息反馈。",
   "Another copy is already running, or a stale socket is in the way.": "另一个实例已在运行，或有残留的套接字占用了路径。",
-  "The socket path may be too long for this system, or the port could not be opened.": "套接字路径在此系统上可能过长，或端口无法打开。"
+  "The socket path may be too long for this system, or the port could not be opened.": "套接字路径在此系统上可能过长，或端口无法打开。",
+  "Download from GitHub Releases": "前往 GitHub Releases 下载",
+  "Unable to update SSH Manager": "无法更新 SSH Manager",
+  "Restart to install update": "重启并安装更新",
+  "There are pending approvals. Restarting will deny those requests and close SSH sessions.": "有待审批请求。重启会拒绝这些请求并关闭 SSH 会话。",
+  "Cancel": "取消",
+  "Restarting to update…": "正在重启以安装更新…",
+  "Downloading update ({{v0}}%)": "正在下载更新（{{v0}}%）",
+  "Download update": "下载更新"
 }

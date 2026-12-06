@@ -75,10 +75,12 @@ A switch rewrites that tool's one `ssh-manager` entry, keeps its environment
 variables, and takes effect when the tool next starts; switching back is the
 same click.
 
-**Update notices.** The desktop app checks this fork's public GitHub Releases at
-startup and every six hours. *Options → Updates* shows the installed version,
-a manual check, and a link to download a newer release. Updating is a manual
-installation on all platforms.
+**Desktop updates.** On supported installations, SSH Manager checks this fork's
+public GitHub Releases at startup and every six hours. In *Options → Updates*,
+choose **Download** to verify the download against the release manifest, then
+**Restart to update** to replace the current app and reopen it.
+macOS apps and Linux AppImages need a writable location. Linux Debian package
+users and apps running from a read-only disk use the Releases download link.
 
 ## Up and running with the source checkout
 

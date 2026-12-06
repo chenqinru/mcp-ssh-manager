@@ -46,9 +46,10 @@ so the support links in the app work.
    SHA-256, uploads artifacts to a draft, and publishes it. The workflow can
    create that draft. A published tag and its installers are immutable in this
    workflow.
-4. In the packaged desktop, verify that *Options → Updates* links to this fork's
-   release page. A stable build checks stable releases. A preview build also
-   checks prereleases such as `4.4.7-tssh.1`. Updates are installed manually.
+4. In the packaged desktop, verify that *Options → Updates* finds a newer release
+   from this fork. A stable build checks stable releases. A preview build also
+   checks prereleases such as `4.4.7-tssh.1`. Test downloading and restarting as
+   separate actions, using a disposable installation.
 
 Smoke tests launch the packaged applications with temporary data. On Linux the
 workflow installs the generated Debian package before running the smoke test,
@@ -77,6 +78,27 @@ npm ci --prefix ui
 npm ci --prefix desktop/electron
 npm --prefix desktop/electron run build:mac -- --publish never -c.mac.identity=- -c.mac.notarize=false -c.dmg.sign=false
 ```
+
+## Desktop update downloads
+
+The updater downloads the published manifest and the selected installer over
+HTTPS. It verifies the exact byte size and SHA-256 before preparing an install.
+Both values come from this fork's GitHub release, so this verifies the download
+against what the repository published. It does not provide an independent
+publisher signature.
+
+- **macOS** uses the ZIP for the running architecture. Copy the app from the
+  mounted DMG to a writable location before updating.
+- **Windows** runs the NSIS installer in the current installation directory.
+- **Linux** replaces a writable AppImage at its current path. For a Debian
+  package, download the new `.deb` from Releases and run
+  `sudo apt install ./<downloaded-file>.deb`.
+
+Clicking **Restart to update** shuts down the control plane and closes
+SSH sessions before the external helper replaces the application. Pending
+approval requests are denied when the control plane stops.
+The helper writes its result to `desktop-update.log` in Electron's user data
+directory.
 
 ## Optional signing
 

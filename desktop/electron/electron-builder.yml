@@ -13,6 +13,10 @@ files:
   # Keep one allowlist for every platform. Platform-specific `files` filters
   # can make electron-builder start from **/* and archive a previous output.
   - main.js
+  - self-updater.mjs
+  - update-platform.mjs
+  - update-helper.sh
+  - update-helper.ps1
   - locale.mjs
   - native-menu.mjs
   # One file per language, found by locale.mjs at start: a new language needs no change here.

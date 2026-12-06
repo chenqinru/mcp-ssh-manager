@@ -52,5 +52,13 @@
   "SSH Manager could not start": "SSH Managerを起動できませんでした",
   "The application is missing part of itself. This is a packaging fault, not something you can fix here — please report it with this message.": "アプリケーションの一部が欠落しています。パッケージの不具合のため、この画面では修復できません。このメッセージを添えて報告してください。",
   "Another copy is already running, or a stale socket is in the way.": "別のインスタンスがすでに実行中か、残っているソケットが起動を妨げています。",
-  "The socket path may be too long for this system, or the port could not be opened.": "ソケットのパスがこのシステムでは長すぎるか、ポートを開けませんでした。"
+  "The socket path may be too long for this system, or the port could not be opened.": "ソケットのパスがこのシステムでは長すぎるか、ポートを開けませんでした。",
+  "Download from GitHub Releases": "GitHub Releases からダウンロード",
+  "Unable to update SSH Manager": "SSH Manager を更新できません",
+  "Restart to install update": "再起動して更新をインストール",
+  "There are pending approvals. Restarting will deny those requests and close SSH sessions.": "承認待ちのリクエストがあります。再起動すると、これらのリクエストが拒否され、SSH セッションが閉じます。",
+  "Cancel": "キャンセル",
+  "Restarting to update…": "更新のため再起動中…",
+  "Downloading update ({{v0}}%)": "更新をダウンロード中（{{v0}}%）",
+  "Download update": "更新をダウンロード"
 }

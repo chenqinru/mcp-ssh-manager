@@ -825,15 +825,20 @@ export const agents = {
     post<{ client: AgentClient }>('/api/agents/use', { client, engine }),
 };
 
-/** Installed desktop version and the last check for a newer release. */
+/** The current state of the desktop application's updater. */
 export interface AppUpdate {
   currentVersion: string;
-  status: 'idle' | 'checking' | 'available' | 'error';
+  status: 'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'error';
+  supported: boolean;
+  reason?: string;
+  releases: string;
   version?: string;
   releaseUrl?: string;
+  percent?: number;
+  installing?: boolean;
   /** ISO time of the last completed check. */
   checkedAt?: string;
-  /** Why the last check failed. */
+  /** Why the last action failed. */
   error?: string;
   /** Preview builds also check prereleases. */
   channel: 'stable' | 'preview';
@@ -848,6 +853,8 @@ export const appUpdate = {
     return response.json() as Promise<AppUpdate>;
   },
   check: () => post<AppUpdate>('/api/app-update/check'),
+  download: () => post<AppUpdate>('/api/app-update/download'),
+  install: () => post<{ ok: true; restarting: true }>('/api/app-update/install'),
 };
 
 export const api = { servers, groups, commands, thresholds, history, migration, files, local, transfers, shells, ssh, health, state, hostKeys, desktop, agents, appUpdate };

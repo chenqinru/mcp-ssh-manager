@@ -18,26 +18,43 @@ interface AppUpdateState {
   error: string | null;
   load: () => Promise<void>;
   check: () => Promise<void>;
+  download: () => Promise<void>;
+  install: () => Promise<void>;
 }
 
-export const useAppUpdate = create<AppUpdateState>(set => ({
-  info: null,
-  busy: false,
-  error: null,
-  load: async () => {
-    try { set({ info: await appUpdate.status() }); } catch { /* an update mark is not worth an error banner */ }
-  },
-  check: async () => {
+export const useAppUpdate = create<AppUpdateState>((set, get) => {
+  const run = async (action: () => Promise<void>) => {
+    if (get().busy) return;
     set({ busy: true, error: null });
     try {
-      set({ info: await appUpdate.check() });
+      await action();
     } catch (cause) {
       set({ error: (cause as Error).message });
+      // A menu or another window can act on the same updater.
+      void get().load();
     } finally {
       set({ busy: false });
     }
-  },
-}));
+  };
+  return {
+    info: null,
+    busy: false,
+    error: null,
+    load: async () => {
+      const previous = get().info;
+      try {
+        const info = await appUpdate.status();
+        if (get().info === previous) set({ info });
+      } catch { /* an update mark is not worth an error banner */ }
+    },
+    check: () => run(async () => set({ info: await appUpdate.check() })),
+    download: () => run(async () => set({ info: await appUpdate.download() })),
+    install: () => run(async () => {
+      await appUpdate.install();
+      set(({ info }) => ({ info: info ? { ...info, installing: true } : info }));
+    }),
+  };
+});
 
 let started = false;
 

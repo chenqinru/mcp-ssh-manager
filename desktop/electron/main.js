@@ -30,6 +30,7 @@ import { fileURLToPath, pathToFileURL } from 'url';
 import { localShellLaunch, localShellName } from './local-shell.mjs';
 import { nativeLanguage, nativeText } from './locale.mjs';
 import { applicationMenuTemplate, contextMenuTemplate } from './native-menu.mjs';
+import { createSelfUpdater } from './self-updater.mjs';
 import { quitAfterStop, shouldQuitOnWindowAllClosed } from './window-close.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -172,64 +173,31 @@ let tray = null;
 let trayState = '';
 /** Requests already announced, so a queue that stays full is not announced twice. */
 const announced = new Set();
-/**
- * Release notice, shared by the menu bar and the control plane.
- * @type {{status: 'idle'|'checking'|'available'|'error', version?: string, releaseUrl?: string, checkedAt?: string, error?: string}}
- */
-let update = { status: 'idle' };
 const releaseChecksEnabled = app.isPackaged && !previewHome && !smokeTest;
 const releaseChannel = app.getVersion().split('+')[0].includes('-') ? 'preview' : 'stable';
-let checkInFlight = null;
-/** Who is told when `update` changes: the control plane, which tells the window. */
-const updateListeners = new Set();
-
-function updateSnapshot() {
-  return {
-    currentVersion: app.getVersion(),
-    channel: releaseChannel,
-    ...update,
-  };
-}
-
-function publishUpdate(snapshot) {
-  update = snapshot;
-  refreshTray();
-  for (const listener of updateListeners) listener(updateSnapshot());
-}
-
-async function checkRelease() {
-  publishUpdate({ ...update, status: 'checking', error: undefined });
-  let release;
-  try {
-    const { findRelease } = await import(pathToFileURL(path.join(engineRoot(), 'src', 'upstream-releases.js')).href);
-    release = await findRelease(app.getVersion(), releaseChannel, (url, options) => net.fetch(url, options));
-  } catch (error) {
-    const message = String(error?.message || error).split('\n')[0].slice(0, 200);
-    publishUpdate({ ...update, status: 'error', checkedAt: new Date().toISOString(), error: message });
-    return;
-  }
-  publishUpdate({ status: release ? 'available' : 'idle', checkedAt: new Date().toISOString(), ...release });
-  if (release) announceUpdate(release.version);
-}
-
-/** What the control plane offers the window: see AppUpdates in control-plane.js. */
-const appUpdates = {
-  snapshot: updateSnapshot,
-  check: async () => {
-    if (!releaseChecksEnabled) throw new Error(text('Update checks are turned off in this build'));
-    checkInFlight ??= checkRelease().finally(() => { checkInFlight = null; });
-    await checkInFlight;
-  },
-  subscribe: listener => {
-    updateListeners.add(listener);
-    return () => updateListeners.delete(listener);
-  },
-};
+let updater = null;
+let confirmingRestart = false;
 
 async function startControlPlane() {
   const root = engineRoot();
   const { ControlPlane } = await import(pathToFileURL(path.join(root, 'src', 'control-plane.js')).href);
   const { defaultSocketPath } = await import(pathToFileURL(path.join(root, 'src', 'approval.js')).href);
+  if (releaseChecksEnabled || (app.isPackaged && smokeTest)) {
+    const { desktopAppId } = require(path.join(root, 'package.json'));
+    updater = await createSelfUpdater({
+      currentVersion: app.getVersion(),
+      channel: releaseChannel,
+      engineRoot: root,
+      appId: desktopAppId,
+      enabled: releaseChecksEnabled,
+      logPath: path.join(userData, 'desktop-update.log'),
+      request: (url, options) => net.fetch(url, options),
+    });
+    updater.subscribe(snapshot => {
+      refreshTray();
+      if (snapshot.status === 'available') announceUpdate(snapshot.version);
+    });
+  }
 
   plane = new ControlPlane({
     socketPath: defaultSocketPath(),
@@ -238,7 +206,7 @@ async function startControlPlane() {
     // tree; the control plane resolves it relative to its own file, so nothing
     // extra is needed here.
     agents: ownInstallation(),
-    appUpdates: releaseChecksEnabled || (app.isPackaged && smokeTest) ? appUpdates : null,
+    appUpdates: updater ? { ...updater, quit: () => app.quit() } : null,
   });
   plane.setLocalShellProvider(localShellProvider());
   return plane.start();
@@ -344,7 +312,7 @@ function buildMenu(url) {
     isMac: process.platform === 'darwin',
     language: menuLanguage,
     onOpenBrowser: () => void shell.openExternal(url),
-    onCheckUpdates: releaseChecksEnabled ? requestUpdateCheck : undefined,
+    onCheckUpdates: updater?.snapshot().supported ? requestUpdateCheck : undefined,
   })));
 }
 
@@ -439,9 +407,10 @@ function refreshTray() {
 
   // Rebuilding a menu the user may have open is disruptive, and this runs on a
   // timer, so only touch it when something actually moved.
+  const update = updater?.snapshot();
   const signature = JSON.stringify([
     pending.map(r => r.id), shells.map(t => t.server),
-    running.map(s => s.id), servers, update.status, update.version, nativeLang(),
+    running.map(s => s.id), servers, update, nativeLang(),
   ]);
   if (signature === trayState) return;
   trayState = signature;
@@ -524,11 +493,11 @@ function refreshTray() {
 }
 
 function requestUpdateCheck() {
-  void appUpdates.check().catch(() => { /* shown in Options → Updates */ });
+  void updater?.check().catch(() => { /* shown in Options → Updates */ });
 }
 
 function scheduleUpdateChecks() {
-  if (!releaseChecksEnabled) return;
+  if (!updater?.snapshot().supported) return;
   const startup = setTimeout(requestUpdateCheck, 8000);
   const periodic = setInterval(requestUpdateCheck, 6 * 60 * 60 * 1000);
   periodic.unref();
@@ -571,19 +540,64 @@ function announceUpdate(version) {
   notification.show();
 }
 
-/** Link to the published release. */
+function showUpdateError(error) {
+  dialog.showErrorBox(text('Unable to update SSH Manager'), error.message);
+}
+
+async function restartToUpdate() {
+  if (confirmingRestart || !updater) return;
+  confirmingRestart = true;
+  try {
+    if (plane?.pending.size) {
+      const { response } = await dialog.showMessageBox({
+        type: 'warning',
+        message: text('Restart to install update'),
+        detail: text('There are pending approvals. Restarting will deny those requests and close SSH sessions.'),
+        buttons: [text('Cancel'), text('Restart to install update')],
+        defaultId: 0,
+        cancelId: 0,
+      });
+      if (response !== 1) return;
+    }
+    await updater.install();
+    app.quit();
+  } catch (error) {
+    showUpdateError(error);
+  } finally {
+    confirmingRestart = false;
+  }
+}
+
+/** The same update state is shared by the tray and the Updates panel. */
 function updateMenuItems() {
-  if (!releaseChecksEnabled) return [];
-  return [
-    ...(update.releaseUrl ? [{
+  if (!updater) return [];
+  const update = updater.snapshot();
+  /** @type {Electron.MenuItemConstructorOptions[]} */
+  const items = [];
+  if (!update.supported) {
+    items.push({ label: text('Download from GitHub Releases'), click: () => void shell.openExternal(update.releases) });
+  } else if (update.releaseUrl) {
+    items.push({
       label: text('Version {{v0}} — View release page', { v0: update.version }),
       click: () => { if (update.releaseUrl) void shell.openExternal(update.releaseUrl); },
-    }] : []),
-    update.status === 'checking'
+    });
+  }
+  if (update.installing) {
+    items.push({ label: text('Restarting to update…'), enabled: false });
+  } else if (update.status === 'downloading') {
+    items.push({ label: text('Downloading update ({{v0}}%)', { v0: update.percent ?? 0 }), enabled: false });
+  } else if (update.status === 'ready') {
+    items.push({ label: text('Restart to install update'), click: () => void restartToUpdate() });
+  } else if (update.supported) {
+    if (update.version && (update.status === 'available' || update.status === 'error')) {
+      items.push({ label: text('Download update'), click: () => void updater.download().catch(showUpdateError) });
+    }
+    items.push(update.status === 'checking'
       ? { label: text('Checking for updates…'), enabled: false }
-      : { label: text('Check for Updates…'), click: requestUpdateCheck },
-    { type: 'separator' },
-  ];
+      : { label: text('Check for Updates…'), click: requestUpdateCheck });
+  }
+  items.push({ type: 'separator' });
+  return items;
 }
 
 function createTray() {
@@ -755,7 +769,16 @@ app.on('before-quit', async event => {
   if (tray) { tray.destroy(); tray = null; }
   if (!plane) return;
   event.preventDefault();
-  const closing = plane;
+  const runningPlane = plane;
   plane = null;
+  const closing = {
+    async stop() {
+      try {
+        await runningPlane.stop();
+      } finally {
+        await updater?.dispose();
+      }
+    },
+  };
   await quitAfterStop(app, closing);
 });

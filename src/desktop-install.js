@@ -404,22 +404,28 @@ export async function desktopRunning({ platform = process.platform, run = runCom
  * release).
  * @param {URL} url
  * @param {boolean} allowLoopbackHttp
+ * @param {AbortSignal} [signal]
  * @param {number} [redirects]
  * @returns {Promise<import('http').IncomingMessage>}
  */
-function get(url, allowLoopbackHttp, redirects = 0) {
+function get(url, allowLoopbackHttp, signal, redirects = 0) {
   return new Promise((resolve, reject) => {
     const secure = url.protocol === 'https:';
+    if (url.username || url.password) {
+      reject(desktopError('DOWNLOAD', 'Refusing a download URL that contains credentials'));
+      return;
+    }
     if (!secure && !(allowLoopbackHttp && url.protocol === 'http:' && LOOPBACK_HOSTS.has(url.hostname))) {
       reject(desktopError('DOWNLOAD', `Refusing to download over ${url.protocol.replace(':', '')} from ${url.host}: HTTPS only`));
       return;
     }
     const request = (secure ? https : http).get(url, {
+      signal,
       headers: { 'user-agent': 'mcp-ssh-manager', accept: 'application/octet-stream, application/json' },
     }, response => {
       const status = response.statusCode || 0;
       if (status >= 300 && status < 400 && response.headers.location) {
-        response.resume();
+        response.destroy();
         if (redirects >= MAX_REDIRECTS) {
           reject(desktopError('DOWNLOAD', 'Too many redirects'));
           return;
@@ -431,7 +437,7 @@ function get(url, allowLoopbackHttp, redirects = 0) {
           reject(desktopError('DOWNLOAD', 'The release answered with an unreadable redirect'));
           return;
         }
-        resolve(get(next, allowLoopbackHttp, redirects + 1));
+        resolve(get(next, allowLoopbackHttp, signal, redirects + 1));
         return;
       }
       if (status !== 200) {
@@ -460,13 +466,14 @@ function get(url, allowLoopbackHttp, redirects = 0) {
  * @param {string} version
  * @param {string} platform
  * @param {boolean} allowLoopbackHttp
+ * @param {AbortSignal} [signal]
  * @returns {Promise<ManifestEntry[]>}
  */
-async function readManifest(base, version, platform, allowLoopbackHttp) {
+export async function readManifest(base, version, platform, allowLoopbackHttp, signal) {
   const name = `release-manifest-${platform}.json`;
   let response;
   try {
-    response = await get(new URL(name, base), allowLoopbackHttp);
+    response = await get(new URL(name, base), allowLoopbackHttp, signal);
   } catch (error) {
     if (error.code === 'NOT_FOUND') {
       throw desktopError('NOT_FOUND', `Release v${version} has no desktop build for this platform (${name} not found). `
@@ -475,13 +482,15 @@ async function readManifest(base, version, platform, allowLoopbackHttp) {
     throw error;
   }
   let text = '';
+  let bytes = 0;
   response.setEncoding('utf8');
   for await (const chunk of response) {
-    text += chunk;
-    if (text.length > MANIFEST_LIMIT_BYTES) {
+    bytes += Buffer.byteLength(chunk, 'utf8');
+    if (bytes > MANIFEST_LIMIT_BYTES) {
       response.destroy();
       throw desktopError('VERIFY', `${name} is too large to be a release manifest`);
     }
+    text += chunk;
   }
   /** @type {any} */
   let manifest;
@@ -504,10 +513,11 @@ async function readManifest(base, version, platform, allowLoopbackHttp) {
  * @param {number} expected - Size from the manifest
  * @param {(received: number) => void} onBytes
  * @param {boolean} allowLoopbackHttp
+ * @param {AbortSignal} [signal]
  * @returns {Promise<{size: number, sha256: string}>}
  */
-async function download(url, file, expected, onBytes, allowLoopbackHttp) {
-  const response = await get(url, allowLoopbackHttp);
+export async function download(url, file, expected, onBytes, allowLoopbackHttp, signal) {
+  const response = await get(url, allowLoopbackHttp, signal);
   const announced = Number(response.headers['content-length']);
   if (Number.isFinite(announced) && announced > 0 && announced !== expected) {
     response.destroy();

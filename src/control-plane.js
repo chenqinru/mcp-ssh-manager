@@ -304,9 +304,14 @@ const HANDOVER_MS = 4000;
  *
  * @typedef {Object} AppUpdateSnapshot
  * @property {string} currentVersion - The version running now
- * @property {'idle'|'checking'|'available'|'error'} status
+ * @property {'idle'|'checking'|'available'|'downloading'|'ready'|'error'} status
+ * @property {boolean} supported - The running installation can update itself
+ * @property {string} [reason] - Why in-app updates are unavailable
+ * @property {string} releases - Releases page for manual downloads
  * @property {string} [version] - Newer version found by the last successful check
  * @property {string} [releaseUrl] - Link to the release notes
+ * @property {number} [percent] - Download progress from 0 to 100
+ * @property {boolean} [installing] - A restart is being prepared
  * @property {string} [checkedAt] - ISO time of the last completed check
  * @property {string} [error] - Why the last check failed
  * @property {'stable'|'preview'} channel - Preview builds also check prereleases
@@ -314,6 +319,9 @@ const HANDOVER_MS = 4000;
  * @typedef {Object} AppUpdates
  * @property {() => AppUpdateSnapshot} snapshot
  * @property {() => Promise<unknown>} check
+ * @property {() => Promise<unknown>} download
+ * @property {() => Promise<unknown>} install - Start the helper that waits until the application exits
+ * @property {() => void} quit - Exit gracefully once the install response has been written
  * @property {(listener: (snapshot: AppUpdateSnapshot) => void) => (() => void)} subscribe
  */
 
@@ -769,7 +777,13 @@ export class ControlPlane {
     }
     if (this.appUpdates) {
       if (req.method === 'GET' && url.pathname === '/api/app-update') return this.#json(res, 200, this.appUpdates.snapshot());
-      if (req.method === 'POST' && url.pathname === '/api/app-update/check') return this.#checkAppUpdates(res);
+      if (req.method === 'POST' && url.pathname.startsWith('/api/app-update/')) {
+        const action = url.pathname.slice('/api/app-update/'.length);
+        if (action === 'check' || action === 'download' || action === 'install') {
+          req.resume();
+          return this.#appUpdateAction(action, res);
+        }
+      }
     }
     if (req.method === 'DELETE' && url.pathname === '/api/hostkey') {
       return this.#forgetHostKey(url.searchParams.get('host'), url.searchParams.get('port'), res);
@@ -2483,18 +2497,47 @@ export class ControlPlane {
   }
 
   /**
-   * Check for a newer release.
+   * Act on the offered release. Starting the helper can fail, so only report a
+   * restart once it is waiting for this process to exit.
    *
+   * @param {'check'|'download'|'install'} action
    * @param {import('http').ServerResponse} res - Response
    */
-  async #checkAppUpdates(res) {
+  async #appUpdateAction(action, res) {
     const updates = /** @type {AppUpdates} */ (this.appUpdates);
+    const snapshot = updates.snapshot();
+    const conflict = message => this.#json(res, 409, { error: message, snapshot });
+    if (!snapshot.supported) return conflict('In-app updates are unavailable. See GitHub Releases.');
+    if (snapshot.installing) return conflict('The application is already restarting to update');
+    if (action === 'download' && !(snapshot.version && ['available', 'error'].includes(snapshot.status))) {
+      return conflict('There is no update on offer to download');
+    }
+    if (action === 'install' && snapshot.status !== 'ready') {
+      return conflict('No update has been downloaded yet');
+    }
     try {
-      await updates.check();
+      await updates[action]();
+      if (action === 'install') {
+        // The helper already has the operator's approval. If the page left
+        // while it was being prepared, still release the old process.
+        if (res.destroyed) {
+          setImmediate(updates.quit);
+          return;
+        }
+        const quit = () => {
+          res.off('finish', quit);
+          res.off('close', quit);
+          setImmediate(updates.quit);
+        };
+        res.once('finish', quit);
+        res.once('close', quit);
+        return this.#json(res, 200, { ok: true, restarting: true });
+      }
       return this.#json(res, 200, updates.snapshot());
     } catch (error) {
-      logger.warn('Release check failed', { error: error.message });
-      return this.#json(res, 500, { error: error.message, snapshot: updates.snapshot() });
+      const status = error.code === 'UPDATE_CONFLICT' ? 409 : 500;
+      if (status === 500) logger.warn('Desktop update action failed', { action, error: error.message });
+      return this.#json(res, status, { error: error.message, snapshot: updates.snapshot() });
     }
   }
 

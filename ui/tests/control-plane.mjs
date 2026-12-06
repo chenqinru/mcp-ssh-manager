@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ControlPlane } from '../../src/control-plane.js';
 import { defaultSocketPath } from '../../src/approval.js';
+import { RELEASES_PAGE } from '../../src/project-info.js';
 
 /**
  * The desktop application, stood in for when a test asks for it: nothing is
@@ -71,10 +72,11 @@ function fakeAgents() {
 }
 
 /**
- * Stand in for a GitHub release check, slowly enough to draw its progress.
+ * Stand in for the desktop updater without downloading or installing anything.
  */
 function fakeAppUpdates() {
-  let state = { currentVersion: '4.0.0-beta.3', status: 'idle', channel: 'preview' };
+  let state = { currentVersion: '4.0.0-beta.3', status: 'idle', channel: 'preview', supported: true, releases: RELEASES_PAGE };
+  const version = '4.1.0';
   const listeners = new Set();
   const set = patch => { state = { ...state, ...patch }; for (const listener of listeners) listener(state); };
   const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -83,7 +85,22 @@ function fakeAppUpdates() {
     check: async () => {
       set({ status: 'checking' });
       await pause(300);
-      set({ status: 'available', version: '4.1.0', releaseUrl: 'https://github.com/chenqinru/mcp-ssh-manager/releases/tag/v4.1.0', checkedAt: new Date().toISOString() });
+      set({ status: 'available', version, releaseUrl: `${RELEASES_PAGE}/tag/v${version}`, checkedAt: new Date().toISOString() });
+    },
+    download: async () => {
+      set({ status: 'downloading', percent: 0 });
+      for (const percent of [25, 50, 75]) {
+        await pause(200);
+        set({ percent });
+      }
+      await pause(200);
+      set({ status: 'ready', percent: 100 });
+    },
+    install: async () => {
+      set({ installing: true });
+    },
+    quit: () => {
+      fs.writeFileSync(path.join(process.env.HOME, 'update-quit.flag'), '1');
     },
     subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener); },
   };

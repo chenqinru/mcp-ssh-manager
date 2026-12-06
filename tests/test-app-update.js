@@ -1,33 +1,54 @@
-// Metadata-only release checks and their desktop control-plane API.
+// Release discovery and the desktop control-plane update API.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { ControlPlane } from '../src/control-plane.js';
-import { findRelease } from '../src/upstream-releases.js';
+import { findRelease } from '../src/release-check.js';
+import { RELEASES_PAGE } from '../src/project-info.js';
 
 let passed = 0;
 const ok = label => { passed++; console.log(`\x1b[32m✓\x1b[0m ${passed}. ${label}`); };
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-const home = fs.mkdtempSync('/tmp/au-');
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'au-'));
 process.env.SSH_MANAGER_HOME = home;
 process.env.SSH_MANAGER_KEY_SOURCE = 'file';
 
 function fakeUpdates(initial = {}) {
-  let state = { currentVersion: '4.0.0-beta.3', status: 'idle', channel: 'preview', ...initial };
+  let state = {
+    currentVersion: '4.0.0-beta.3', status: 'idle', channel: 'preview',
+    supported: true, releases: RELEASES_PAGE, ...initial,
+  };
   const listeners = new Set();
   const calls = [];
+  let beginDownload, finishDownload;
+  const downloading = new Promise(resolve => { beginDownload = resolve; });
+  const finish = new Promise(resolve => { finishDownload = resolve; });
   const set = patch => { state = { ...state, ...patch }; for (const listener of listeners) listener(state); };
   return {
-    calls, listeners, set,
+    calls, listeners, set, downloading, finishDownload,
     snapshot: () => state,
     check: async () => { calls.push('check'); set({ status: 'available', version: '4.1.0', releaseUrl: 'https://github.com/chenqinru/mcp-ssh-manager/releases/tag/v4.1.0', checkedAt: '2026-10-26T10:00:00.000Z' }); },
+    download: async () => {
+      calls.push('download');
+      set({ status: 'downloading', percent: 50 });
+      beginDownload();
+      await finish;
+      set({ status: 'ready', percent: 100 });
+    },
+    install: async () => { calls.push('install'); set({ installing: true }); },
+    quit: () => { calls.push('quit'); },
     subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener); },
   };
 }
 
 async function start(options = {}) {
-  const plane = new ControlPlane({ socketPath: path.join(home, `p${Math.random().toString(36).slice(2, 6)}.sock`), port: 0, auditPaths: [], vaultPath: path.join(home, 'vault.json'), ...options });
+  const socketName = `${path.basename(home)}-${Math.random().toString(36).slice(2, 6)}`;
+  const socketPath = process.platform === 'win32'
+    ? `\\\\.\\pipe\\mcp-ssh-${socketName}`
+    : path.join(home, `${socketName}.sock`);
+  const plane = new ControlPlane({ socketPath, port: 0, auditPaths: [], vaultPath: path.join(home, 'vault.json'), ...options });
   const { url } = await plane.start();
   const base = new URL(url);
   const call = (route, init) => fetch(`${base.origin}${route}?${base.searchParams}`, init);
@@ -69,7 +90,9 @@ try {
     const { plane, call } = await start();
     try {
       assert.equal((await call('/api/app-update')).status, 404);
-      assert.equal((await call('/api/app-update/check', { method: 'POST' })).status, 404);
+      for (const action of ['check', 'download', 'install']) {
+        assert.equal((await call(`/api/app-update/${action}`, { method: 'POST' })).status, 404);
+      }
     } finally {
       await plane.stop();
     }
@@ -83,8 +106,15 @@ try {
     assert.equal((await fetch(`${base.origin}/api/app-update`)).status, 401, 'token required like every other endpoint');
     let response = await call('/api/app-update');
     assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), { currentVersion: '4.0.0-beta.3', status: 'idle', channel: 'preview' });
+    assert.deepEqual(await response.json(), {
+      currentVersion: '4.0.0-beta.3', status: 'idle', channel: 'preview', supported: true, releases: RELEASES_PAGE,
+    });
     ok('GET reports the running version, the state and the channel, and needs the token');
+
+    assert.equal((await call('/api/app-update/download', { method: 'POST' })).status, 409);
+    assert.equal((await call('/api/app-update/install', { method: 'POST' })).status, 409);
+    assert.deepEqual(updates.calls, []);
+    ok('download and install are refused until the update is in the required state');
 
     response = await call('/api/app-update/check', { method: 'POST' });
     assert.equal(response.status, 200);
@@ -130,11 +160,44 @@ try {
     await reading;
     ok('a change made by the application reaches an open window on the event stream');
 
-    for (const action of ['download', 'install']) {
-      response = await call(`/api/app-update/${action}`, { method: 'POST' });
-      assert.equal(response.status, 404, action);
+    assert.equal((await call('/api/app-update/install', { method: 'POST' })).status, 409);
+    const downloading = call('/api/app-update/download', { method: 'POST' });
+    await updates.downloading;
+    try {
+      assert.equal((await call('/api/app-update/download', { method: 'POST' })).status, 409);
+    } finally {
+      updates.finishDownload();
     }
-    ok('download and install endpoints are absent even after a newer release is found');
+    response = await downloading;
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).status, 'ready');
+    assert.deepEqual(updates.calls, ['check', 'download']);
+    ok('download advances to ready without starting installation and refuses a duplicate download');
+
+    const install = updates.install;
+    updates.install = async () => { throw new Error('Could not launch the update helper'); };
+    response = await call('/api/app-update/install', { method: 'POST' });
+    assert.equal(response.status, 500);
+    assert.match((await response.json()).error, /update helper/);
+    assert.deepEqual(updates.calls, ['check', 'download']);
+    updates.install = install;
+    response = await call('/api/app-update/install', { method: 'POST' });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { ok: true, restarting: true });
+    await pause(10);
+    assert.deepEqual(updates.calls, ['check', 'download', 'install', 'quit']);
+    assert.equal((await call('/api/app-update/install', { method: 'POST' })).status, 409);
+    ok('install reports a restart only after the helper starts, then exits after sending the response');
+
+    updates.set({ installing: false, supported: false, reason: 'linux-package' });
+    for (const action of ['check', 'download', 'install']) {
+      response = await call(`/api/app-update/${action}`, { method: 'POST' });
+      assert.equal(response.status, 409, action);
+      assert.equal((await response.json()).snapshot.releases, RELEASES_PAGE);
+    }
+    assert.deepEqual(updates.calls, ['check', 'download', 'install', 'quit']);
+    ok('installations that cannot be replaced offer a releases link without calling the updater');
+    updates.set({ supported: true, reason: undefined });
 
     // A provider that fails: the window gets the reason and the current state.
     updates.check = async () => { throw new Error('Updates are turned off in this build'); };

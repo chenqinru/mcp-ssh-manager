@@ -194,7 +194,10 @@ export function Sidebar() {
             <ArrowUpCircle className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
             <span className="min-w-0 flex-1">
               <span className="block font-bold">
-                {tr("Update available")}
+                {update.installing ? tr("Restarting to update…")
+                  : update.status === 'ready' ? tr("Restart to update")
+                  : update.status === 'downloading' ? tr("Downloading update")
+                  : tr("Update available")}
               </span>
               <span className="block truncate text-muted-foreground">
                 {tr("Version {{v0}}", { v0: availableVersion })}

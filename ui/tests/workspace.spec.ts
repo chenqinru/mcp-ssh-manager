@@ -74,7 +74,7 @@ test('file import selects individual entries and applies chosen permissions', as
   } });
   expect(existing.ok()).toBeTruthy();
   await page.goto(app.url);
-  await page.getByRole('button', { name: 'Import', exact: true }).click();
+  await page.locator('header').getByRole('button', { name: 'Import', exact: true }).click();
   const importer = page.getByRole('dialog', { name: 'Import servers' });
   await importer.locator('input[type="file"]').setInputFiles({
     name: 'servers.csv', mimeType: 'text/csv',

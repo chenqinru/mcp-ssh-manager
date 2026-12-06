@@ -8,6 +8,7 @@ import { attachCopyKeys } from '@/lib/terminal-copy';
 import { CommandsDropdown } from '@/components/commands/CommandsDropdown';
 import { CommandDialog } from '@/components/commands/CommandDialog';
 import { tr, useLocale } from '@/lib/i18n';
+import { translateError } from '@/lib/connection-error';
 
 
 
@@ -59,7 +60,9 @@ export function ShellPage({ server, local = false, hidden = false }:
         opened.onExit(() => term.write('\r\n\x1b[2m— connection closed —\x1b[0m\r\n'));
         term.onData(data => opened.write(data));
       })
-      .catch(error => term.write(`\r\n\x1b[31m${error.message}\x1b[0m\r\n`));
+      .catch(error => {
+        if (!disposed) term.write(`\r\n\x1b[31m${translateError(error.message)}\x1b[0m\r\n`);
+      });
 
     const observer = new ResizeObserver(() => {
       // A hidden pane measures zero, and fitting to zero corrupts the layout

@@ -1,9 +1,8 @@
 /**
  * The dual-pane file browser: this machine on the left, the server on the right.
  *
- * Both panes are TransHub's `FilePane`, unmodified — it is already generic over
- * `isLocal` and driven entirely by props, which is why it drops straight in.
- * The work here is supplying those props against the control plane's routes.
+ * Both panes use FilePane. Their directory requests go through the control
+ * plane, which also opens remote connections using the server's backend.
  *
  * The local pane is possible because the control plane is a Node process
  * running on the operator's own machine. A page in a browser could not read
@@ -13,7 +12,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Allotment } from 'allotment';
 import 'allotment/dist/style.css';
 import { FilePane, type FileItem } from '@/components/browser/FilePane';
+import { ServerDialog } from '@/components/servers/ServerDialog';
 import { files as remote, local, transfers, state, type TransferEvent } from '@/lib/api';
+import { translateError } from '@/lib/connection-error';
+import { useServersStore } from '@/stores/servers.store';
 import { useWorkspace } from '@/stores/workspace';
 import { tr, useLocale } from '@/lib/i18n';
 
@@ -23,6 +25,7 @@ interface PaneState {
   path: string;
   files: FileItem[];
   loading: boolean;
+  error?: string;
   selected: Set<string>;
 }
 
@@ -33,25 +36,33 @@ export function FilesPage({ server }: { server: string }) {
   const [panes, setPanes] = useState<Record<Side, PaneState>>({ local: EMPTY, remote: EMPTY });
   const [error, setError] = useState<string | null>(null);
   const [transfer, setTransfer] = useState<TransferEvent | null>(null);
+  const [editing, setEditing] = useState(false);
+  const serverConfig = useServersStore(store => store.servers.find(item => item.name === server));
   // Anchor for shift-click ranges, per pane, as a file manager behaves.
   const anchors = useRef<Record<Side, string | null>>({ local: null, remote: null });
   // Read inside callbacks that must not be rebuilt every time a path changes.
   const pathsRef = useRef<Record<Side, string>>({ local: '', remote: '' });
+  const requestedPaths = useRef<Partial<Record<Side, string>>>({});
+  const requests = useRef({ local: 0, remote: 0 });
 
   const update = (side: Side, patch: Partial<PaneState>) =>
     setPanes(current => ({ ...current, [side]: { ...current[side], ...patch } }));
 
   const load = useCallback(
     async (side: Side, target?: string) => {
-      update(side, { loading: true });
+      const request = ++requests.current[side];
+      requestedPaths.current[side] = target;
+      update(side, { loading: true, error: undefined });
       try {
         const result = side === 'local' ? await local.list(target) : await remote.list(server, target ?? '.');
+        if (request !== requests.current[side]) return;
         pathsRef.current[side] = result.path;
         update(side, { path: result.path, files: result.entries, loading: false, selected: new Set() });
         anchors.current[side] = null;
       } catch (e) {
-        update(side, { loading: false });
-        setError((e as Error).message);
+        if (request !== requests.current[side]) return;
+        anchors.current[side] = null;
+        update(side, { loading: false, files: [], selected: new Set(), error: (e as Error).message });
       }
     },
     [server]
@@ -195,9 +206,10 @@ export function FilesPage({ server }: { server: string }) {
     files: panes[side].files,
     currentPath: panes[side].path,
     loading: panes[side].loading,
+    error: panes[side].error,
     selectedFiles: panes[side].selected,
     onNavigate: (path: string) => void load(side, path),
-    onRefresh: () => void load(side, pathsRef.current[side]),
+    onRefresh: () => void load(side, requestedPaths.current[side]),
     onSelect: select(side),
     onOpen: open(side),
     onCreateFolder: createFolder(side),
@@ -252,9 +264,15 @@ export function FilesPage({ server }: { server: string }) {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
+      {editing && serverConfig && (
+        <ServerDialog server={serverConfig} onClose={() => setEditing(false)} onSaved={() => {
+          setEditing(false);
+          void useServersStore.getState().load().then(() => load('remote', requestedPaths.current.remote));
+        }} />
+      )}
       {error && (
         <div className="flex items-center justify-between border-b border-destructive/30 bg-destructive-light px-4 py-2 text-sm">
-          <span>{error}</span>
+          <span>{translateError(error)}</span>
           <button className="text-xs underline" onClick={() => setError(null)}>{tr("dismiss")}</button>
         </div>
       )}
@@ -274,6 +292,7 @@ export function FilesPage({ server }: { server: string }) {
             <FilePane
               title={server}
               {...paneProps('remote')}
+              onEditServer={serverConfig ? () => setEditing(true) : undefined}
               onGoHome={() => void load('remote', '.')}
               onGoRoot={() => void load('remote', '/')}
             />

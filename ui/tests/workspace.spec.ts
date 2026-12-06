@@ -48,6 +48,64 @@ test('import action in welcome opens the importer directly', async ({ page, app 
   await expect(page.getByRole('heading', { name: 'Bring your servers along.' })).toHaveCount(0);
 });
 
+test.describe('Chinese local import', () => {
+  test.use({ language: 'zh-CN' });
+
+  test('labels the OpenSSH source and its preview in Chinese', async ({ page, app }) => {
+    const sshDir = path.join(app.home, '.ssh');
+    await fs.mkdir(sshDir, { recursive: true });
+    await fs.writeFile(path.join(sshDir, 'config'), 'Host local_fixture\n  HostName 127.0.0.1\n  User test\n');
+
+    await page.goto(app.url);
+    const welcome = page.getByRole('dialog');
+    await welcome.getByRole('button', { name: '下一步', exact: true }).click();
+    await welcome.getByRole('button', { name: '导入服务器', exact: true }).click();
+    const importer = page.getByRole('dialog', { name: '导入服务器' });
+    const label = 'OpenSSH 配置（~/.ssh/config）';
+    await importer.getByRole('button', { name: /OpenSSH 配置/ }).click();
+    await expect(importer.getByText(label, { exact: true })).toBeVisible();
+    await expect(importer.getByText('local_fixture', { exact: true })).toBeVisible();
+  });
+});
+
+test('file import selects individual entries and applies chosen permissions', async ({ page, app }) => {
+  const existing = await page.request.post(apiUrl(app, '/api/servers'), { data: {
+    name: 'existing', host: 'old.invalid', user: 'fixture', mode: 'unrestricted', approval: 'never',
+  } });
+  expect(existing.ok()).toBeTruthy();
+  await page.goto(app.url);
+  await page.getByRole('button', { name: 'Import', exact: true }).click();
+  const importer = page.getByRole('dialog', { name: 'Import servers' });
+  await importer.locator('input[type="file"]').setInputFiles({
+    name: 'servers.csv', mimeType: 'text/csv',
+    buffer: Buffer.from('name,host,user\nexisting,new.invalid,fixture\nnew_server,selected.invalid,fixture\nskipped,skipped.invalid,fixture\n'),
+  });
+  await expect(importer.getByText('Built-in SSH', { exact: true })).toBeVisible();
+  await expect(importer.getByLabel('Mode', { exact: true })).toHaveValue('readonly');
+  const conflict = importer.getByLabel('Select existing', { exact: true });
+  await expect(conflict).toBeDisabled();
+  await importer.getByLabel('Select all available servers').uncheck();
+  await expect(importer.getByRole('button', { name: 'Import 0 servers' })).toBeDisabled();
+  await importer.getByLabel('Select new_server', { exact: true }).check();
+  await importer.getByLabel('Allow replacing existing servers').check();
+  await expect(conflict).not.toBeChecked();
+  await conflict.check();
+  await importer.getByLabel('Keep existing permissions and approval when replacing servers').uncheck();
+  await importer.getByLabel('Mode', { exact: true }).selectOption('restricted');
+  await importer.getByLabel('Approval', { exact: true }).selectOption('always');
+  await importer.getByLabel('Allowed command patterns').fill('^uptime$');
+  await importer.getByRole('button', { name: 'Import 2 servers' }).click();
+  await expect(importer).toBeHidden();
+
+  const { servers } = await (await page.request.get(apiUrl(app, '/api/servers'))).json();
+  expect(servers).toHaveLength(2);
+  for (const [name, host] of [['existing', 'new.invalid'], ['new_server', 'selected.invalid']]) {
+    expect(servers.find((server: { name: string }) => server.name === name)).toMatchObject({
+      backend: 'ssh2', host, mode: 'restricted', approval: 'always', allowPatterns: ['^uptime$'],
+    });
+  }
+});
+
 test('preferences survive a new control-plane port and reduced motion disables artwork animation', async ({ page, app }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.goto(app.url);
@@ -215,13 +273,13 @@ test('every native select and option carries an opaque surface and readable cont
     await groupDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
     await expect(groupDialog).toBeHidden();
 
-    // 3. Servers → Add a server dialog (Mode, Approval, and Remote platform <select>s)
+    // 3. Servers → Add a server (connection backend, mode, approval, remote platform)
     await page.getByRole('button', { name: 'Servers', exact: true }).click();
     await page.getByRole('button', { name: 'Add a server', exact: true }).first().click();
     const serverDialog = page.getByRole('dialog', { name: 'Add a server' });
     await expect(serverDialog).toBeVisible();
     await serverDialog.locator('summary').click();
-    assertReadable(await inspectSelects('[role="dialog"]'), 3, theme);
+    assertReadable(await inspectSelects('[role="dialog"]'), 4, theme);
     await serverDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
     await expect(serverDialog).toBeHidden();
   }

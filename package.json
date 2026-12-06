@@ -14,7 +14,7 @@
     "setup": "npm install && pip install -r tools/requirements.txt",
     "configure": "python tools/server-manager.py",
     "test-connection": "python tools/test-connection.py",
-    "test": "npm run test:lockfile && npm run test:sudostdin && npm run test:vault && npm run test:recovery && npm run test:upgrade && npm run test:notify && npm run test:commands && npm run test:commandlog && npm run test:portability && npm run test:approval && npm run test:controlplane && npm run test:terminal && npm run test:files && npm run test:livestream && npm run test:livefailure && npm run test:sessionshell && npm run test:sessionlive && npm run test:transferpaths && npm run test:skills && npm run test:redaction && npm run test:profiles && npm run test:aliases && npm run test:hooks && npm run test:tools && npm run test:policy && npm run test:shellsegments && npm run test:readonlygroups && npm run test:policynames && npm run test:auditsuccess && npm run test:ping && npm run test:config && npm run test:fieldnames && npm run test:groups && npm run test:agentforward && npm run test:agentkey && npm run test:certpath && npm run test:agentannounce && npm run test:autherrors && npm run test:envchoice && npm run test:projectenv && npm run test:lifecycle && npm run test:tunnel && npm run test:sync && npm run test:sync-path && npm run test:dbquoting && npm run test:dbinjection && npm run test:argumentinjection && npm run test:quoteprops && npm run test:backupinjection && npm run test:dbrowcount && npm run test:dbclientcmds && npm run test:migration && npm run test:security && npm run test:hostkeys && npm run test:proxy && npm run test:working-directory && npm run test:groups-persistence && npm run test:release && npm run test:cli-experience && npm run test:desktop-install && npm run test:agent-clients && npm run test:appupdate && npm run test:preview && npm run test:desktop-smoke && npm run test:local-shell && npm run test:windowclose && npm run test:cli-edit && npm run test:timeoutwrap && npm run test:downloadstats && npm run test:remotetunnel && npm run test:connsharing && npm run test:auditcoverage && npm run test:background && npm run test:quietstderr && npm run test:sshguard && npm run test:locale && npm run test:langtool && npm run test:healthdisks && npm run test:backupintegrity && npm run test:clienvlines && npm run test:clicodex",
+    "test": "npm run test:lockfile && npm run test:sudostdin && npm run test:vault && npm run test:recovery && npm run test:upgrade && npm run test:notify && npm run test:commands && npm run test:commandlog && npm run test:portability && npm run test:approval && npm run test:controlplane && npm run test:terminal && npm run test:files && npm run test:livestream && npm run test:livefailure && npm run test:sessionshell && npm run test:sessionlive && npm run test:transferpaths && npm run test:skills && npm run test:redaction && npm run test:profiles && npm run test:aliases && npm run test:hooks && npm run test:tools && npm run test:policy && npm run test:shellsegments && npm run test:readonlygroups && npm run test:policynames && npm run test:auditsuccess && npm run test:ping && npm run test:config && npm run test:fieldnames && npm run test:groups && npm run test:agentforward && npm run test:agentkey && npm run test:certpath && npm run test:agentannounce && npm run test:autherrors && npm run test:envchoice && npm run test:projectenv && npm run test:lifecycle && npm run test:tunnel && npm run test:sync && npm run test:sync-path && npm run test:dbquoting && npm run test:dbinjection && npm run test:argumentinjection && npm run test:quoteprops && npm run test:backupinjection && npm run test:dbrowcount && npm run test:dbclientcmds && npm run test:migration && npm run test:security && npm run test:hostkeys && npm run test:proxy && npm run test:working-directory && npm run test:groups-persistence && npm run test:release && npm run test:cli-experience && npm run test:desktop-install && npm run test:agent-clients && npm run test:appupdate && npm run test:preview && npm run test:desktop-smoke && npm run test:local-shell && npm run test:windowclose && npm run test:cli-edit && npm run test:timeoutwrap && npm run test:downloadstats && npm run test:remotetunnel && npm run test:connsharing && npm run test:auditcoverage && npm run test:background && npm run test:quietstderr && npm run test:sshguard && npm run test:locale && npm run test:langtool && npm run test:healthdisks && npm run test:backupintegrity && npm run test:clienvlines && npm run test:clicodex && npm run test:tssh",
     "test:lockfile": "node tests/test-lockfile.js",
     "test:sudostdin": "node tests/test-sudo-stdin.js",
     "test:vault": "node tests/test-secret-store.js",
@@ -81,7 +81,7 @@
     "test:notify": "node tests/test-notify.js",
     "test:commands": "node tests/test-saved-commands.js",
     "test:commandlog": "node tests/test-command-log.js",
-    "test:portability": "node tests/test-portability.js",
+    "test:portability": "node tests/test-portability.js && node tests/test-import-control-plane.js",
     "test:migration": "node tests/test-v4-migration.js",
     "test:security": "node tests/test-security-boundary.js",
     "test:hostkeys": "node tests/test-host-key-verification.js",
@@ -96,7 +96,7 @@
     "test:published-upgrade": "node scripts/test-upgrade-from-published.mjs",
     "test:ui": "npm --prefix ui run test:e2e",
     "test:preview": "node tests/test-preview-candidate.js",
-    "test:desktop-smoke": "node tests/test-desktop-smoke.js",
+    "test:desktop-smoke": "node tests/test-desktop-smoke.js && node tests/test-desktop-size.js",
     "test:local-shell": "node tests/test-local-shell.js",
     "test:windowclose": "node tests/test-window-close.js",
     "test:policynames": "node tests/test-policy-name-resolution.js",
@@ -106,7 +106,11 @@
     "test:healthdisks": "node tests/test-health-disks.js",
     "test:backupintegrity": "node tests/test-backup-integrity.js",
     "test:clienvlines": "node tests/test-cli-env-lines.js",
-    "test:clicodex": "node tests/test-cli-codex.js"
+    "test:clicodex": "node tests/test-cli-codex.js",
+    "brand:icons": "node scripts/render-brand-icons.mjs",
+    "test:tssh": "node tests/test-tssh-executable.js && node tests/test-tssh.js && node tests/test-tssh-hosts.js && node tests/test-tssh-integration.js && npm run test:tssh:ui-backend",
+    "test:tssh:ui-backend": "node tests/test-tssh-ui-backend.js",
+    "postinstall": "node scripts/prepare-terminal.mjs"
   },
   "keywords": [
     "mcp",
@@ -158,6 +162,7 @@
     "@modelcontextprotocol/sdk": "^1.32.1",
     "dotenv": "^18.0.9",
     "ssh2": "^1.17.0",
+    "ssh2-streams": "^0.4.10",
     "zod": "^4.6.7"
   },
   "devDependencies": {
@@ -172,5 +177,8 @@
   },
   "engines": {
     "node": ">=18.0.0"
+  },
+  "optionalDependencies": {
+    "node-pty": "^1.1.0"
   }
 }

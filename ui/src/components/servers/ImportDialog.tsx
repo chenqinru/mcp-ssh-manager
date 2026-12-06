@@ -25,6 +25,8 @@ import { Badge } from '@/components/ui/badge';
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { imports, type ImportPreview, type ImportSource } from '@/lib/api';
 import { tr, trn, useLocale } from '@/lib/i18n';
+import { translateError } from '@/lib/connection-error';
+import { DEFAULT_SERVER_PERMISSIONS, ServerPermissionsFields, type ServerPermissions } from './ServerDialog';
 
 /** Base64 without a data: prefix, which is what the preview route expects. */
 function readAsBase64(file: File): Promise<string> {
@@ -36,16 +38,25 @@ function readAsBase64(file: File): Promise<string> {
   });
 }
 
+function sourceLabel(id: string | undefined, fallback: string): string {
+  if (id === 'ssh-config') return tr('OpenSSH config (~/.ssh/config)');
+  if (id === 'tssh') return tr('tssh configured hosts');
+  return fallback;
+}
+
 export function ImportDialog({ onClose, onImported }: {
   onClose: () => void;
   onImported: (count: number) => void;
 }) {
   useLocale();
   const [sources, setSources] = useState<ImportSource[] | null>(null);
-  const [preview, setPreview] = useState<ImportPreview | null>(null);
+  const [preview, setPreview] = useState<(ImportPreview & { sourceId?: string }) | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [replace, setReplace] = useState(false);
+  const [preservePermissions, setPreservePermissions] = useState(true);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [permissions, setPermissions] = useState<ServerPermissions>(DEFAULT_SERVER_PERMISSIONS);
   const fileInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -54,12 +65,17 @@ export function ImportDialog({ onClose, onImported }: {
       .catch(() => setSources([]));
   }, []);
 
-
-  const look = async (body: Parameters<typeof imports.preview>[0]) => {
+  type PreviewRequest = Parameters<typeof imports.preview>[0];
+  const look = async (buildRequest: () => PreviewRequest | Promise<PreviewRequest>) => {
     setBusy(true);
     setError(null);
     try {
-      setPreview(await imports.preview(body));
+      const body = await buildRequest();
+      const answer = await imports.preview(body);
+      setPreview({ ...answer, sourceId: body.source });
+      setSelected(new Set(answer.fresh.map(server => server.name)));
+      setReplace(false);
+      setPreservePermissions(true);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -67,17 +83,16 @@ export function ImportDialog({ onClose, onImported }: {
     }
   };
 
-  const pickFile = async (file: File | undefined) => {
-    if (!file) return;
-    await look({ filename: file.name, content: await readAsBase64(file) });
-  };
+  const eligible = preview ? [...preview.fresh, ...(replace ? preview.conflicts : [])] : [];
+  const chosen = eligible.filter(server => selected.has(server.name));
 
   const write = async () => {
-    if (!preview) return;
+    if (busy || chosen.length === 0) return;
     setBusy(true);
+    setError(null);
     try {
-      const list = replace ? [...preview.fresh, ...preview.conflicts] : preview.fresh;
-      const { written } = await imports.apply(list);
+      const list = chosen.map(server => ({ ...server, backend: server.backend ?? 'ssh2' }));
+      const { written } = await imports.apply(list, { replace, preservePermissions, permissions });
       onImported(written);
     } catch (e) {
       setError((e as Error).message);
@@ -85,9 +100,12 @@ export function ImportDialog({ onClose, onImported }: {
     }
   };
 
-  const writing = preview
-    ? (replace ? preview.fresh.length + preview.conflicts.length : preview.fresh.length)
-    : 0;
+  const toggle = (name: string, checked: boolean) => setSelected(current => {
+    const next = new Set(current);
+    if (checked) next.add(name);
+    else next.delete(name);
+    return next;
+  });
 
   return (
     <Dialog open onOpenChange={open => !open && onClose()}>
@@ -100,7 +118,7 @@ export function ImportDialog({ onClose, onImported }: {
             <DialogTitle className="text-sm font-medium">{tr("Import servers")}</DialogTitle>
             <DialogDescription className="mt-0.5 text-xs text-muted-foreground">
               {preview
-                ? preview.source
+                ? sourceLabel(preview.sourceId, preview.source)
                 : tr("From another tool, or from a file. No password is ever read.")}
             </DialogDescription>
           </div>
@@ -110,7 +128,7 @@ export function ImportDialog({ onClose, onImported }: {
         </div>
 
         {error && (
-          <p className="border-b border-destructive/30 bg-destructive-light px-5 py-2 text-xs">{error}</p>
+          <p role="alert" className="break-words border-b border-destructive/30 bg-destructive-light px-5 py-2 text-xs">{translateError(error)}</p>
         )}
 
         <div className="min-h-0 flex-1 overflow-y-auto p-4">
@@ -133,10 +151,10 @@ export function ImportDialog({ onClose, onImported }: {
                     {sources.map(source => (
                       <button
                         key={source.id}
-                        onClick={() => void look({ source: source.id })}
+                        onClick={() => void look(() => ({ source: source.id }))}
                         className="flex w-full items-center gap-3 border-b border-border-subtle px-3 py-2.5 text-left transition-colors last:border-b-0 hover:bg-card-hover"
                       >
-                        <span className="min-w-0 flex-1 truncate text-sm">{source.label}</span>
+                        <span className="min-w-0 flex-1 truncate text-sm">{sourceLabel(source.id, source.label)}</span>
                         <Badge variant="secondary" className="shrink-0">
                           {trn(source.count, '{{n}} server', '{{n}} servers')}
                         </Badge>
@@ -153,7 +171,10 @@ export function ImportDialog({ onClose, onImported }: {
                   type="file"
                   className="hidden"
                   accept=".xlsx,.csv,.xml,.reg,.json,.mxtsessions,.txt,config"
-                  onChange={e => void pickFile(e.target.files?.[0])}
+                  onChange={event => {
+                    const file = event.target.files?.[0];
+                    if (file) void look(async () => ({ filename: file.name, content: await readAsBase64(file) }));
+                  }}
                 />
                 <Button variant="outline" size="sm" onClick={() => fileInput.current?.click()}>
                   <Upload className="h-3.5 w-3.5" />{tr("Choose a file")}</Button>
@@ -164,14 +185,47 @@ export function ImportDialog({ onClose, onImported }: {
 
           {preview && (
             <div className="space-y-3">
+              <p className="flex items-center gap-2 text-sm">
+                {tr("Connection backend")} <Badge variant="outline">{preview.sourceId === 'tssh' ? 'tssh' : tr("Built-in SSH")}</Badge>
+              </p>
+              <p className="text-xs text-muted-foreground">{preview.sourceId === 'tssh'
+                ? tr("Hosts are read by tssh from your existing configuration. Selecting one does not copy credentials.")
+                : tr("To reuse tssh authentication and jump hosts, go back and select tssh configured hosts.")}</p>
+              <ServerPermissionsFields value={permissions} disabled={busy}
+                onChange={patch => setPermissions(current => ({ ...current, ...patch }))} />
+
               {preview.fresh.length === 0 && preview.conflicts.length === 0 && (
                 <p className="py-6 text-center text-xs text-muted-foreground">{tr("Nothing to import from that.")}</p>
               )}
+
+              {preview.conflicts.length > 0 && (
+                <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <input type="checkbox" checked={replace} disabled={busy} onChange={event => {
+                    setReplace(event.target.checked);
+                    if (!event.target.checked) {
+                      setSelected(current => new Set(preview.fresh.filter(server => current.has(server.name)).map(server => server.name)));
+                    }
+                  }} />
+                  {tr("Allow replacing existing servers")}
+                </label>
+              )}
+              {replace && <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                <input type="checkbox" checked={preservePermissions} disabled={busy} onChange={event => setPreservePermissions(event.target.checked)} />
+                {tr("Keep existing permissions and approval when replacing servers")}
+              </label>}
+              {eligible.length > 0 && <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                <input type="checkbox" checked={chosen.length === eligible.length} disabled={busy}
+                  ref={input => { if (input) input.indeterminate = chosen.length > 0 && chosen.length < eligible.length; }}
+                  onChange={event => setSelected(new Set(event.target.checked ? eligible.map(server => server.name) : []))} />
+                {tr("Select all available servers")}
+              </label>}
 
               {[...preview.fresh, ...preview.conflicts].length > 0 && (
                 <div className="overflow-hidden rounded-lg border border-border">
                   {preview.fresh.map(server => (
                     <div key={`n-${server.name}`} className="flex items-center gap-3 border-b border-border-subtle px-3 py-2 last:border-b-0">
+                      <input type="checkbox" aria-label={tr("Select {{name}}", { name: server.name })}
+                        checked={selected.has(server.name)} disabled={busy} onChange={event => toggle(server.name, event.target.checked)} />
                       <span className="w-4 shrink-0 text-center text-xs text-success">+</span>
                       <span className="w-36 shrink-0 truncate text-sm">{server.name}</span>
                       <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
@@ -183,19 +237,16 @@ export function ImportDialog({ onClose, onImported }: {
                   ))}
                   {preview.conflicts.map(server => (
                     <div key={`c-${server.name}`} className="flex items-center gap-3 border-b border-border-subtle px-3 py-2 opacity-60 last:border-b-0">
+                      <input type="checkbox" aria-label={tr("Select {{name}}", { name: server.name })}
+                        checked={replace && selected.has(server.name)} disabled={busy || !replace} onChange={event => toggle(server.name, event.target.checked)} />
                       <span className="w-4 shrink-0 text-center text-xs">=</span>
                       <span className="w-36 shrink-0 truncate text-sm">{server.name}</span>
                       <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-                        {replace ? tr("will be replaced") : tr("already configured — left alone")}
+                        {replace && selected.has(server.name) ? tr("will be replaced") : tr("already configured — left alone")}
                       </span>
                     </div>
                   ))}
                 </div>
-              )}
-
-              {preview.conflicts.length > 0 && (
-                <label className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <input type="checkbox" checked={replace} onChange={e => setReplace(e.target.checked)} />{tr('Replace the {{n}} that already exist', { n: preview.conflicts.length })}</label>
               )}
 
               {preview.warnings.length > 0 && (
@@ -217,11 +268,11 @@ export function ImportDialog({ onClose, onImported }: {
 
         {preview && (
           <div className="flex items-center gap-2 border-t border-border px-5 py-3">
-            <Button variant="ghost" size="sm" onClick={() => { setPreview(null); setReplace(false); }}>{tr("Back")}</Button>
+            <Button variant="ghost" size="sm" disabled={busy} onClick={() => { setPreview(null); setError(null); }}>{tr("Back")}</Button>
             <span className="ml-auto flex items-center gap-2">
               <FileSpreadsheet className="h-3.5 w-3.5 text-muted-foreground" />
-              <Button size="sm" disabled={busy || writing === 0} onClick={() => void write()}>
-                {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}{trn(writing, 'Import {{n}} server', 'Import {{n}} servers')}
+              <Button size="sm" disabled={busy || chosen.length === 0} onClick={() => void write()}>
+                {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}{trn(chosen.length, 'Import {{n}} server', 'Import {{n}} servers')}
               </Button>
             </span>
           </div>

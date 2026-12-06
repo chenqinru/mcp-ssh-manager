@@ -1,13 +1,9 @@
-// The desktop application's own updates, as the control plane offers them to the
-// window: GET /api/app-update and the three things a person can do about it
-// (check, download, install), with the changes pushed on the event stream.
-//
-// The application's main process hands the control plane a provider. Here a
-// stand-in plays it; nothing is downloaded and nothing restarts.
+// Metadata-only upstream checks and their desktop control-plane API.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ControlPlane } from '../src/control-plane.js';
+import { findUpstreamRelease } from '../src/upstream-releases.js';
 
 let passed = 0;
 const ok = label => { passed++; console.log(`\x1b[32m✓\x1b[0m ${passed}. ${label}`); };
@@ -25,9 +21,7 @@ function fakeUpdates(initial = {}) {
   return {
     calls, listeners, set,
     snapshot: () => state,
-    check: async () => { calls.push('check'); set({ status: 'available', version: '4.1.0', checkedAt: '2026-10-26T10:00:00.000Z' }); },
-    download: async () => { calls.push('download'); set({ status: 'downloading', percent: 50 }); set({ status: 'ready', percent: 100 }); },
-    install: () => { calls.push('install'); },
+    check: async () => { calls.push('check'); set({ status: 'available', version: '4.1.0', releaseUrl: 'https://github.com/bvisible/mcp-ssh-manager/releases/tag/v4.1.0', checkedAt: '2026-10-26T10:00:00.000Z' }); },
     subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener); },
   };
 }
@@ -41,12 +35,39 @@ async function start(options = {}) {
 }
 
 try {
+  const endpoint = 'https://api.github.com/repos/bvisible/mcp-ssh-manager/releases';
+  const release = (tag_name, flags) => ({ tag_name, ...flags });
+  const stub = (expectedUrl, body) => async (url, options) => {
+    assert.equal(url, expectedUrl);
+    assert.equal(options.method ?? 'GET', 'GET');
+    return Response.json(body);
+  };
+  assert.deepEqual(await findUpstreamRelease('4.0.3', 'stable', stub(`${endpoint}/latest`, release('v4.1.0'))), {
+    version: '4.1.0', releaseUrl: 'https://github.com/bvisible/mcp-ssh-manager/releases/tag/v4.1.0',
+  });
+  assert.equal(await findUpstreamRelease('4.1.0+fork.1', 'stable', stub(`${endpoint}/latest`, release('v4.1.0'))), null);
+  const previews = [
+    release('v4.2.0-beta.2', { prerelease: true }),
+    release('v4.2.0-beta.10', { prerelease: true, html_url: 'https://example.invalid/installer' }),
+    release('v5.0.0', { draft: true }),
+    release('v4.1.0'),
+  ];
+  assert.deepEqual(await findUpstreamRelease('4.2.0-beta.2', 'preview', stub(`${endpoint}?per_page=100`, previews)), {
+    version: '4.2.0-beta.10', releaseUrl: 'https://github.com/bvisible/mcp-ssh-manager/releases/tag/v4.2.0-beta.10',
+  });
+  assert.equal((await findUpstreamRelease('4.2.0-beta.10', 'preview', stub(`${endpoint}?per_page=100`, [...previews, release('v4.2.0')]))).version, '4.2.0');
+  await assert.rejects(findUpstreamRelease('4.0.3', 'stable', async () => new Response('', { status: 403 })), /HTTP 403/);
+  ok('checks only upstream release metadata, compares versions, and reports request failures');
+
   // ── outside the application ─────────────────────────────────────────────
   {
     const { plane, call } = await start();
-    assert.equal((await call('/api/app-update')).status, 404);
-    assert.equal((await call('/api/app-update/check', { method: 'POST' })).status, 404);
-    await plane.stop();
+    try {
+      assert.equal((await call('/api/app-update')).status, 404);
+      assert.equal((await call('/api/app-update/check', { method: 'POST' })).status, 404);
+    } finally {
+      await plane.stop();
+    }
   }
   ok('without an application behind it (a browser tab, ssh-manager control) the endpoints do not exist');
 
@@ -60,20 +81,13 @@ try {
     assert.deepEqual(await response.json(), { currentVersion: '4.0.0-beta.3', status: 'idle', channel: 'preview' });
     ok('GET reports the running version, the state and the channel, and needs the token');
 
-    // Refused before anything happens: nothing to download, nothing to install.
-    for (const action of ['download', 'install']) {
-      response = await call(`/api/app-update/${action}`, { method: 'POST' });
-      assert.equal(response.status, 409, action);
-    }
-    assert.deepEqual(updates.calls, [], 'a refused action never reaches the application');
-    ok('download and install are refused (409) until there is an update to act on');
-
     response = await call('/api/app-update/check', { method: 'POST' });
     assert.equal(response.status, 200);
     assert.deepEqual(updates.calls, ['check']);
     const found = await response.json();
     assert.equal(found.status, 'available');
     assert.equal(found.version, '4.1.0');
+    assert.match(found.releaseUrl, /\/releases\/tag\/v4\.1\.0$/);
     ok('check asks the application and answers with what it found');
 
     // The event stream: a change nobody asked for (a background check finding
@@ -101,30 +115,21 @@ try {
       } catch { /* aborted below */ }
     })();
     await pause(100);
-    updates.set({ status: 'downloading', percent: 40 });
+    updates.set({ status: 'available', version: '4.2.0' });
     await pause(150);
-    const pushed = events.find(event => event.type === 'app-update' && event.status === 'downloading');
+    const pushed = events.find(event => event.type === 'app-update' && event.status === 'available');
     assert.ok(pushed, `the change is pushed on the stream (saw ${JSON.stringify(events.map(e => e.type))})`);
-    assert.equal(pushed.percent, 40);
+    assert.equal(pushed.version, '4.2.0');
     assert.equal(pushed.currentVersion, '4.0.0-beta.3');
     controller.abort();
     await reading;
     ok('a change made by the application reaches an open window on the event stream');
 
-    updates.set({ status: 'available', percent: 0 });
-    response = await call('/api/app-update/download', { method: 'POST' });
-    assert.equal(response.status, 200);
-    assert.equal((await response.json()).status, 'ready');
-    assert.ok(updates.calls.includes('download'));
-    ok('download runs once an update is on offer and answers with the final state');
-
-    response = await call('/api/app-update/install', { method: 'POST' });
-    assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), { ok: true, restarting: true });
-    assert.ok(!updates.calls.includes('install'), 'the answer goes out before the application quits');
-    await pause(400);
-    assert.ok(updates.calls.includes('install'));
-    ok('install answers first, then asks the application to quit and install');
+    for (const action of ['download', 'install']) {
+      response = await call(`/api/app-update/${action}`, { method: 'POST' });
+      assert.equal(response.status, 404, action);
+    }
+    ok('download and install endpoints are absent even after a newer release is found');
 
     // A provider that fails: the window gets the reason and the current state.
     updates.check = async () => { throw new Error('Updates are turned off in this build'); };
@@ -136,7 +141,7 @@ try {
     ok('a failing check is reported with its reason and the state it left');
 
     assert.equal((await call('/api/app-update/uninstall', { method: 'POST' })).status, 404);
-    ok('only the three actions exist');
+    ok('unknown actions are not accepted');
   } finally {
     await plane.stop();
   }
@@ -146,5 +151,4 @@ try {
   console.log(`\n✅ application update tests passed (${passed} checks)`);
 } finally {
   fs.rmSync(home, { recursive: true, force: true });
-  process.exit(0);
 }

@@ -31,7 +31,7 @@ function ok(label) { console.log(`\x1b[32m✓\x1b[0m ${passed + 1}. ${label}`); 
 // Packages allowed to run install scripts. ssh2 optionally builds cpu-features
 // for its native crypto fast paths; both are expected. Anything else showing up
 // here means a new dependency gained the ability to run code at install time.
-const ALLOWED_INSTALL_SCRIPTS = new Set(['ssh2', 'cpu-features']);
+const ALLOWED_INSTALL_SCRIPTS = new Set(['ssh2', 'cpu-features', 'node-pty']);
 
 // Runtime packages known to declare a higher engines.node than we advertise,
 // with the reason they are tolerated. Keep this table short and re-check every

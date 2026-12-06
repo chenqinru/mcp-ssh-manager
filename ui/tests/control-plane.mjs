@@ -71,9 +71,7 @@ function fakeAgents() {
 }
 
 /**
- * The desktop application's updater, stood in for when a test asks for it. It
- * walks the same states the real one does, slowly enough for a page to draw
- * them; "restarting" leaves a file behind instead of quitting anything.
+ * Stand in for a GitHub release check, slowly enough to draw its progress.
  */
 function fakeAppUpdates() {
   let state = { currentVersion: '4.0.0-beta.3', status: 'idle', channel: 'preview' };
@@ -85,13 +83,8 @@ function fakeAppUpdates() {
     check: async () => {
       set({ status: 'checking' });
       await pause(300);
-      set({ status: 'available', version: '4.1.0', checkedAt: new Date().toISOString() });
+      set({ status: 'available', version: '4.1.0', releaseUrl: 'https://github.com/bvisible/mcp-ssh-manager/releases/tag/v4.1.0', checkedAt: new Date().toISOString() });
     },
-    download: async () => {
-      for (const percent of [0, 40, 80, 100]) { set({ status: 'downloading', version: '4.1.0', percent }); await pause(250); }
-      set({ status: 'ready', percent: 100 });
-    },
-    install: () => fs.writeFileSync(path.join(process.env.HOME, 'update-installed.flag'), '1'),
     subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener); },
   };
 }

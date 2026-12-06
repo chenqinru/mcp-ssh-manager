@@ -18,35 +18,26 @@ interface AppUpdateState {
   error: string | null;
   load: () => Promise<void>;
   check: () => Promise<void>;
-  download: () => Promise<void>;
-  /** Resolves with the page about to lose its connection on purpose. */
-  install: () => Promise<void>;
 }
 
-export const useAppUpdate = create<AppUpdateState>(set => {
-  const run = async (action: () => Promise<AppUpdate | unknown>) => {
+export const useAppUpdate = create<AppUpdateState>(set => ({
+  info: null,
+  busy: false,
+  error: null,
+  load: async () => {
+    try { set({ info: await appUpdate.status() }); } catch { /* an update mark is not worth an error banner */ }
+  },
+  check: async () => {
     set({ busy: true, error: null });
     try {
-      const result = await action();
-      if (result && typeof result === 'object' && 'currentVersion' in result) set({ info: result as AppUpdate });
+      set({ info: await appUpdate.check() });
     } catch (cause) {
       set({ error: (cause as Error).message });
     } finally {
       set({ busy: false });
     }
-  };
-  return {
-    info: null,
-    busy: false,
-    error: null,
-    load: async () => {
-      try { set({ info: await appUpdate.status() }); } catch { /* an update mark is not worth an error banner */ }
-    },
-    check: () => run(appUpdate.check),
-    download: () => run(appUpdate.download),
-    install: () => run(appUpdate.install),
-  };
-});
+  },
+}));
 
 let started = false;
 

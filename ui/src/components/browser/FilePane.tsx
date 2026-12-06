@@ -20,7 +20,8 @@ import { Breadcrumb } from './Breadcrumb'
 import { FilePaneContextMenu } from './FilePaneContextMenu'
 import { FilePaneRow } from './FilePaneRow'
 import { cn } from '@/lib/utils'
-import { useLocale } from '@/lib/i18n'
+import { tr, useLocale } from '@/lib/i18n'
+import { translateError } from '@/lib/connection-error'
 
 export interface FileItem {
   name: string
@@ -46,6 +47,8 @@ interface FilePaneProps {
   files: FileItem[]
   currentPath: string
   loading: boolean
+  error?: string
+  onEditServer?: () => void
   selectedFiles: Set<string>
   onNavigate: (path: string) => void
   onRefresh: () => void
@@ -83,6 +86,8 @@ export const FilePane = memo(function FilePane({
   files,
   currentPath,
   loading,
+  error,
+  onEditServer,
   selectedFiles,
   onNavigate,
   onRefresh,
@@ -517,7 +522,19 @@ export const FilePane = memo(function FilePane({
             />
           ))}
 
-          {sortedFiles.length === 0 && !loading && (
+          {error && !loading && (
+            <div role="alert" className="flex flex-col items-center gap-3 px-5 py-12 text-center">
+              <p className="text-sm font-medium">{tr('Could not read this directory')}</p>
+              <p className="max-w-xl break-words text-xs text-destructive">{translateError(error)}</p>
+              <div className="flex gap-2">
+                <Button size="sm" variant="outline" onClick={onRefresh}>{tr('Retry')}</Button>
+                {onEditServer && (
+                  <Button size="sm" variant="outline" onClick={onEditServer}>{tr('Edit connection')}</Button>
+                )}
+              </div>
+            </div>
+          )}
+          {sortedFiles.length === 0 && !loading && !error && (
             <div className="flex flex-col items-center justify-center py-12 text-muted-foreground">
               <FolderOpen className="h-10 w-10 mb-2 opacity-20" />
               <p className="text-xs">{t('files.emptyDirectory')}</p>

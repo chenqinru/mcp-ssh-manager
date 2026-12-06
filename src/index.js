@@ -5,8 +5,9 @@ import './quiet-stderr.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import SSHManager, { rsyncAgentAnnouncement } from './ssh-manager.js';
-import { connectSSH, connectServer } from './ssh-connection.js';
+import { rsyncAgentAnnouncement } from './ssh-manager.js';
+import { connectSSH, connectServer, createSSHManager } from './ssh-connection.js';
+import { assertBackendTool } from './tssh-manager.js';
 import * as dotenv from 'dotenv';
 import fs from 'fs';
 import path from 'path';
@@ -389,7 +390,7 @@ async function execCommandWithTimeout(ssh, command, options = {}, timeoutMs = 30
     const b64 = utf16le.toString('base64');
     // -OutputFormat Text prevents stderr/info streams from being CLIXML-encoded
     const wrappedCommand = `powershell -NoProfile -OutputFormat Text -EncodedCommand ${b64}`;
-    return ssh.execCommand(wrappedCommand, { ...otherOptions, execOptions: { ...(otherOptions.execOptions || {}) } });
+    return ssh.execCommand(wrappedCommand, { ...otherOptions, timeout: timeoutMs, execOptions: { ...(otherOptions.execOptions || {}) } });
   }
 
   // For commands that might hang, use the system's timeout command if available.
@@ -420,7 +421,7 @@ async function execCommandWithTimeout(ssh, command, options = {}, timeoutMs = 30
       return result;
     } catch (error) {
       // If timeout occurred, remove connection from pool
-      if (error.message.includes('timeout')) {
+      if (ssh.config.backend !== 'tssh' && error.message.includes('timeout')) {
         for (const [name, conn] of connections.entries()) {
           if (conn === ssh) {
             logger.warn(`Removing timed-out connection for ${name}`);
@@ -462,6 +463,7 @@ async function isConnectionValid(ssh) {
 
 // Setup keepalive for a connection
 function setupKeepalive(serverName, ssh) {
+  if (ssh.config.backend === 'tssh') return; // Each command opens its own connection.
   // Clear existing keepalive if any
   if (keepaliveIntervals.has(serverName)) {
     clearInterval(keepaliveIntervals.get(serverName));
@@ -632,7 +634,7 @@ async function getConnection(serverName) {
  * @param {Record<string, any>} servers
  */
 async function openConnection(serverName, normalizedName, serverConfig, servers) {
-  const ssh = new SSHManager(serverConfig);
+  const ssh = createSSHManager(serverConfig);
 
   try {
     const jumpName = await connectSSH(ssh, servers, { resolveJump: getConnection });
@@ -644,10 +646,10 @@ async function openConnection(serverName, normalizedName, serverConfig, servers)
     // Setup keepalive
     setupKeepalive(normalizedName, ssh);
 
-    logger.logConnection(serverName, 'established', {
+    logger.logConnection(serverName, serverConfig.backend === 'tssh' ? 'initialized' : 'established', {
       host: serverConfig.host,
       port: serverConfig.port,
-      method: serverConfig.password ? 'password' : 'key',
+      method: serverConfig.backend === 'tssh' ? 'tssh' : serverConfig.password ? 'password' : 'key',
       proxyJump: serverConfig.proxyJump || null,
       proxyCommand: serverConfig.proxyCommand ? '<set>' : null
     });
@@ -721,8 +723,13 @@ function registerToolConditional(toolName, schema, handler) {
         } catch (error) {
           return { isError: true, content: [{ type: 'text', text: error.message }] };
         }
-        // The handler runs outside the try above: what it throws still reaches
-        // the SDK as before; it is only recorded on the way.
+        try {
+          assertBackendTool(config, toolName, canonicalArgs);
+        } catch (error) {
+          auditOutcome(config, toolName, canonicalArgs, null, error);
+          return { isError: true, content: [{ type: 'text', text: error.message }] };
+        }
+        // A handler error still reaches the SDK after its outcome is recorded.
         let result;
         try {
           result = await handler(canonicalArgs, extra);
@@ -2420,8 +2427,9 @@ registerToolConditional(
       name,
       host: config.host,
       user: config.user,
-      port: config.port || '22',
-      auth: config.password ? 'password' : 'key',
+      port: config.backend === 'tssh' ? 'tssh-config' : config.port || '22',
+      auth: config.backend === 'tssh' ? 'tssh-config' : config.password ? 'password' : 'key',
+      ...(config.backend ? { backend: config.backend } : {}),
       defaultDir: config.defaultDir || '',
       group: config.group || '',
       description: config.description || ''
@@ -2957,11 +2965,11 @@ registerToolConditional(
         for (const [serverName, ssh] of connections.entries()) {
           const timestamp = connectionTimestamps.get(serverName);
           const ageMinutes = Math.floor((now - timestamp) / 1000 / 60);
-          const isValid = ssh.connected;
+          const ready = ssh.config.backend === 'tssh' ? '✅ tssh adapter ready (per-command connection)' : '✅ Active';
 
           activeConnections.push({
             server: serverName,
-            status: isValid ? '✅ Active' : '❌ Dead',
+            status: ssh.isConnected() ? ready : '❌ Dead',
             age: `${ageMinutes} minutes`,
             keepalive: keepaliveIntervals.has(serverName) ? '✅' : '❌'
           });
@@ -2991,12 +2999,14 @@ registerToolConditional(
           closeConnection(normalizedName);
         }
 
-        await getConnection(server);
+        const reconnected = await getConnection(server);
         return {
           content: [
             {
               type: 'text',
-              text: `♻️  Reconnected to ${server}`,
+              text: reconnected.config.backend === 'tssh'
+                ? `♻️  tssh adapter reset for ${server}; the next command opens its own connection`
+                : `♻️  Reconnected to ${server}`,
             },
           ],
         };

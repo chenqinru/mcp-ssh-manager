@@ -22,6 +22,7 @@ import { execFileSync } from 'child_process';
 import ssh2 from 'ssh2';
 const { Server } = ssh2;
 import { ControlPlane } from '../src/control-plane.js';
+import { fixtureConnection } from './fixtures/tssh-config.js';
 
 let passed = 0;
 function ok(label) { console.log(`\x1b[32m✓\x1b[0m ${passed + 1}. ${label}`); passed++; }
@@ -201,7 +202,7 @@ async function main() {
     const { plane, base } = await startPlane();
     const q = `token=${plane.token}`;
 
-    plane.store.setServer('testbox', { host: '127.0.0.1', port, user: 'tester', password: 'anything' });
+    plane.store.setServer('testbox', fixtureConnection(scratch, port, path.join(scratch, 'host_key'), { host: '127.0.0.1', port, user: 'tester', password: 'anything' }));
 
     // --- opening ---
     const opened = await fetch(`${base}/api/terminal?${q}`, {
@@ -220,7 +221,7 @@ async function main() {
     assert.strictEqual(pty.cols, 100, 'the requested width must reach the far side');
     assert.strictEqual(pty.rows, 30, 'the requested height must reach the far side');
     assert.match(String(pty.term), /xterm/, 'a terminal type must be declared, or colours are off');
-    ok(`a real PTY is allocated remotely (${pty.term}, ${pty.cols}×${pty.rows}) — no native module involved`);
+    ok(`a real PTY is allocated remotely (${pty.term}, ${pty.cols}×${pty.rows})`);
 
     // --- output flows back, including what arrived before anyone watched ---
     // The banner and first prompt land in the gap between the shell opening and

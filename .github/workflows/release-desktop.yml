@@ -119,8 +119,7 @@ jobs:
           WIN_CSC_KEY_PASSWORD: ${{ matrix.platform == 'win32' && secrets.WIN_CSC_KEY_PASSWORD || '' }}
           # The regional endpoint (https://swn.codesigning.azure.net for
           # Switzerland North), the account, the Public Trust certificate
-          # profile, and the publisher exactly as the certificate names it —
-          # electron-updater refuses an update signed by any other name.
+          # profile, and the publisher exactly as the certificate names it.
           ARTIFACT_SIGNING_ENDPOINT: ${{ matrix.platform == 'win32' && secrets.ARTIFACT_SIGNING_ENDPOINT || '' }}
           ARTIFACT_SIGNING_ACCOUNT: ${{ matrix.platform == 'win32' && secrets.ARTIFACT_SIGNING_ACCOUNT || '' }}
           ARTIFACT_SIGNING_PROFILE: ${{ matrix.platform == 'win32' && secrets.ARTIFACT_SIGNING_PROFILE || '' }}

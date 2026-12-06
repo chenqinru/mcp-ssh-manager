@@ -5,6 +5,7 @@ import { nativeLanguages, nativeText } from './locale.mjs';
 import { applicationMenuTemplate } from './native-menu.mjs';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
@@ -132,9 +133,13 @@ export async function runSmokeTest({ app, BrowserWindow, Menu, url, root, localS
   for (const language of nativeLanguages) {
     const help = nativeText('Help', {}, language);
     const quit = nativeText('Quit SSH Manager', {}, language);
-    const menu = Menu.buildFromTemplate(applicationMenuTemplate({ isMac: process.platform === 'darwin', language }));
+    const checkUpstream = nativeText('Check for Upstream Releases…', {}, language);
+    const menu = Menu.buildFromTemplate(applicationMenuTemplate({
+      isMac: process.platform === 'darwin', language, onCheckUpstream: () => {},
+    }));
     const items = menu.items.flatMap(item => [item, ...(item.submenu?.items || [])]);
     assert.ok(items.some(item => item.label === help), 'localized native help menu: ' + language);
+    assert.ok(items.some(item => item.label === checkUpstream), 'localized upstream release menu: ' + language);
     if (process.platform === 'darwin') {
       assert.ok(items.some(item => item.label === quit), 'localized native application submenu: ' + language);
     }
@@ -153,6 +158,9 @@ export async function runSmokeTest({ app, BrowserWindow, Menu, url, root, localS
   assert.equal(await page.webContents.executeJavaScript('document.querySelector("#root")?.children.length > 0'), true, 'packaged interface renders');
   assert.deepEqual(failures, []);
   stage('interface rendered');
+  for (const duplicate of ['dist', 'engine']) {
+    assert.ok(!fs.existsSync(path.join(app.getAppPath(), duplicate)), `app.asar must not contain a second copy of ${duplicate}`);
+  }
   // Options → AI tools offers this application's own engine, and that engine
   // answers when an AI tool starts it: nothing else to install, npm included.
   const base = new URL(url);
@@ -170,15 +178,18 @@ export async function runSmokeTest({ app, BrowserWindow, Menu, url, root, localS
     assert.equal(agents.engines.app.version, app.getVersion());
     await verifyEngineAnswers(own, { stage });
   }
-  // The window's own updates (Options → Updates, the mark on the rail): the
-  // packaged application hands the control plane its updater, which reports the
-  // version that is running. The updater itself stays off in a smoke test.
+  // The packaged application exposes its release notice state without calling
+  // GitHub during a smoke test.
   const updates = await fetch(`${base.origin}/api/app-update${base.search}`);
   assert.equal(updates.status, 200, 'the packaged application reports its updates');
   const snapshot = await updates.json();
   assert.equal(snapshot.currentVersion, app.getVersion());
   assert.equal(snapshot.status, 'idle');
-  assert.equal(snapshot.channel, app.getVersion().includes('-') ? 'preview' : 'stable');
+  assert.equal(snapshot.channel, app.getVersion().split('+')[0].includes('-') ? 'preview' : 'stable');
+  for (const action of ['download', 'install']) {
+    const disabled = await fetch(`${base.origin}/api/app-update/${action}${base.search}`, { method: 'POST' });
+    assert.equal(disabled.status, 404, `the packaged app cannot ${action} upgrades`);
+  }
   // The progress file is written from what the application itself knows, never
   // from what a response said (the check above is what proves they agree).
   stage(`application updates reported (running ${app.getVersion()})`);
@@ -192,6 +203,9 @@ export async function runSmokeTest({ app, BrowserWindow, Menu, url, root, localS
   const terminal = await factory({ cols: 80, rows: 24, cwd: process.env.SSH_MANAGER_HOME });
   stage(`local terminal started (${terminal.shell})`);
   await verifyLocalTerminalSmoke(terminal, { stage });
+  const engineTerminal = localShellProvider(createRequire(path.join(root, 'package.json')));
+  assert.ok(engineTerminal, 'engine node-pty loads from the packaged resources');
+  await verifyLocalTerminalSmoke(await engineTerminal({ cols: 80, rows: 24, cwd: process.env.SSH_MANAGER_HOME }), { stage });
   fs.writeFileSync(process.env.SSH_RELEASE_SMOKE_RESULT, JSON.stringify({ ok: true, version: app.getVersion(), platform: process.platform, arch: process.arch }));
   stage('result written; quitting');
   page.destroy();

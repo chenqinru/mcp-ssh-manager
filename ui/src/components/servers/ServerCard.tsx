@@ -18,6 +18,7 @@ import type { ServerConfig } from '@/types/electron'
 import { useWorkspaceStore } from '@/stores/workspace.store'
 import { generateId } from '@/lib/utils'
 import { tr, useLocale } from '@/lib/i18n'
+import { ConnectionTestResult, useConnectionTest } from './ConnectionTest'
 
 interface ServerCardProps {
   server: ServerConfig
@@ -30,6 +31,7 @@ interface ServerCardProps {
 export function ServerCard({ server, editMode, viewMode, onEdit, onDelete }: ServerCardProps) {
   useLocale();
   const { t } = useTranslation()
+  const connection = useConnectionTest(server, true)
   const { addTab, activateTab } = useWorkspaceStore()
   const [dupDialog, setDupDialog] = useState<{
     type: 'dual-browser' | 'ssh-terminal'
@@ -120,68 +122,77 @@ export function ServerCard({ server, editMode, viewMode, onEdit, onDelete }: Ser
   // What is open on this machine, in words: two green glyphs in a corner
   // said the same thing to somebody who already knew what they meant.
   const openLabel = hasBrowser && hasTerminal ? tr("files and shell open") : hasBrowser ? tr("files open") : tr("shell open")
-  const address = `${server.username}@${server.host}`
+  const isTssh = server.backend === 'tssh'
+  const address = isTssh ? `tssh · ${server.host}` : `${server.username}@${server.host}`
+  const testButton = isTssh && (
+    <Button variant="outline" size="sm" disabled={connection.testing} onClick={() => void connection.test()}>
+      {connection.testing ? tr("Testing…") : tr("Test connection")}
+    </Button>
+  )
 
   if (viewMode === 'list') {
     return (
       <>
-        <div
-          className={cn(
-            'group flex items-center gap-3 border-b border-border-subtle px-4 py-2.5 transition-colors last:border-b-0',
-            'hover:bg-card-hover',
-            editMode && 'bg-destructive-light/40'
-          )}
-        >
-          <span
-            aria-hidden="true"
-            className={cn('h-2 w-2 shrink-0 rounded-full', isConnected ? 'bg-success' : 'bg-border')}
-          />
-          <span className="w-[160px] shrink-0 truncate text-sm font-bold text-foreground">
-            {server.name}
-          </span>
-          <span className="w-[220px] shrink-0 truncate font-mono text-xs text-muted-foreground">
-            {address}
-          </span>
-          <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
-            {server.defaultDirectory || ''}
-          </span>
+        <div className={cn(
+          'group border-b border-border-subtle px-4 py-2.5 transition-colors last:border-b-0 hover:bg-card-hover',
+          editMode && 'bg-destructive-light/40'
+        )}>
+          <div className="flex items-center gap-3">
+            <span
+              aria-hidden="true"
+              className={cn('h-2 w-2 shrink-0 rounded-full', isConnected ? 'bg-success' : 'bg-border')}
+            />
+            <span className="w-[160px] shrink-0 truncate text-sm font-bold text-foreground">
+              {server.name}
+            </span>
+            <span className="w-[220px] shrink-0 truncate font-mono text-xs text-muted-foreground">
+              {address}
+            </span>
+            <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
+              {server.defaultDirectory || ''}
+            </span>
 
-          <ServerProtection server={server} />
-          {!editMode && isConnected && (
-            <span className="shrink-0 text-xs font-bold text-success">{openLabel}</span>
-          )}
-
-          {/* Actions */}
-          <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
-            {editMode ? (
-              <>
-                <ActionButton
-                  icon={Pencil}
-                  tooltip={t('actions.edit')}
-                  onClick={() => onEdit(server)}
-                />
-                <ActionButton
-                  icon={Trash2}
-                  tooltip={t('actions.delete')}
-                  onClick={() => onDelete(server)}
-                  variant="destructive"
-                />
-              </>
-            ) : (
-              <>
-                <ActionButton
-                  icon={FolderOpen}
-                  tooltip={t('actions.browse')}
-                  onClick={openFileBrowser}
-                />
-                <ActionButton
-                  icon={Terminal}
-                  tooltip={t('actions.connect')}
-                  onClick={openSshTerminal}
-                />
-              </>
+            <ServerProtection server={server} />
+            {!editMode && isConnected && (
+              <span className="shrink-0 text-xs font-bold text-success">{openLabel}</span>
             )}
+
+            {/* Actions */}
+            <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+              {editMode ? (
+                <>
+                  <ActionButton
+                    icon={Pencil}
+                    tooltip={t('actions.edit')}
+                    onClick={() => onEdit(server)}
+                  />
+                  <ActionButton
+                    icon={Trash2}
+                    tooltip={t('actions.delete')}
+                    onClick={() => onDelete(server)}
+                    variant="destructive"
+                  />
+                </>
+              ) : (
+                <>
+                  {testButton}
+                  <ActionButton
+                    icon={FolderOpen}
+                    tooltip={t('actions.browse')}
+                    onClick={openFileBrowser}
+                  />
+                  <ActionButton
+                    icon={Terminal}
+                    tooltip={t('actions.connect')}
+                    onClick={openSshTerminal}
+                  />
+                </>
+              )}
+            </div>
           </div>
+          {isTssh && !editMode && connection.result && <div className="mt-2">
+            <ConnectionTestResult result={connection.result} />
+          </div>}
         </div>
         {dialogEl}
       </>
@@ -236,6 +247,7 @@ export function ServerCard({ server, editMode, viewMode, onEdit, onDelete }: Ser
             </>
           ) : (
             <>
+              {testButton}
               <Button variant="outline" size="sm" aria-label={t('actions.browse')} onClick={openFileBrowser}>
                 <FolderOpen className="h-3.5 w-3.5" />{tr("Files")}</Button>
               <Button variant="outline" size="sm" aria-label={tr("Open a shell")} onClick={openSshTerminal}>
@@ -243,6 +255,7 @@ export function ServerCard({ server, editMode, viewMode, onEdit, onDelete }: Ser
             </>
           )}
         </div>
+        {isTssh && !editMode && <ConnectionTestResult result={connection.result} />}
       </article>
       {dialogEl}
     </>

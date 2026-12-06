@@ -42,10 +42,11 @@ import { appendCommand, readCommandLog, trimCommandLog, clearCommandLog, command
 import { MAX_SOCKET_PATH, VALID_APPROVAL_MODES } from './approval.js';
 import { VALID_MODES } from './policy.js';
 import { connectServer } from './ssh-connection.js';
+import { listTSSHHosts } from './tssh-hosts.js';
 import { buildComprehensiveHealthCheckCommand, parseComprehensiveHealthCheck, createAlertConfig, checkAlertThresholds } from './health-monitor.js';
 import { listKnownHosts, removeHostKey } from './ssh-key-manager.js';
 import { listSavedCommands, commandsForServer, saveCommand, deleteCommand as deleteSavedCommand, suggestedCommands } from './saved-commands.js';
-import { READERS, WELL_KNOWN, importFile, readTransmit, plan } from './server-import.js';
+import { READERS, WELL_KNOWN, importFile, importTSSHHosts, readTransmit, plan } from './server-import.js';
 import { listGroups, getGroup, createGroup, updateGroup, deleteGroup, executeOnGroup, setServerConfigProvider } from './server-groups.js';
 import { readPublishedTunnels } from './tunnel-manager.js';
 import { desktopStatus, installDesktop, openDesktop, desktopRunning, engineVersion, RELEASES_PAGE } from './desktop-install.js';
@@ -85,8 +86,36 @@ function mergeServerPatch(existing, patch) {
   return result;
 }
 
+/** Backend changes are deliberate form edits; empty values also mask legacy files. */
+function serverFormConfig(existing, patch) {
+  const config = mergeServerPatch(existing, patch);
+  if (config.backend && !['ssh2', 'tssh'].includes(config.backend)) {
+    throw Object.assign(new Error('Invalid SSH backend'), { status: 400 });
+  }
+  if (config.backend === 'tssh') {
+    for (const field of ['user', 'password', 'keyPath', 'certPath', 'agentPublicKeyPath',
+      'passphrase', 'proxyJump', 'proxyCommand']) config[field] = '';
+    config.port = 0;
+    config.forwardAgent = false;
+  }
+  return config;
+}
+
+/** Shared validation and merging for Add, Edit and Import. */
+function prepareServerWrite(existing, payload) {
+  const fail = message => { throw Object.assign(new Error(message), { status: 400 }); };
+  const name = String(payload.name || '').trim().toLowerCase();
+  if (!name || !/^[a-z0-9_]+$/.test(name)) fail('Name must use letters, digits and underscores only');
+  if (typeof payload.host !== 'string' || !payload.host.trim()) fail('A host is required');
+  if (payload.mode && !VALID_MODES.has(payload.mode)) fail('Invalid security mode');
+  if (payload.approval && !VALID_APPROVAL_MODES.has(payload.approval)) fail('Invalid approval mode');
+  const previous = Object.hasOwn(existing, name) ? existing[name] : { mode: 'readonly', approval: 'never' };
+  return { name, config: serverFormConfig(previous, payload) };
+}
+
 /** How many audit entries the timeline holds in memory. */
 const TIMELINE_LIMIT = 500;
+const HEALTH_PROBE_CONCURRENCY = 4;
 
 /**
  * A pending decision: the engine is blocked on this until someone answers.
@@ -269,28 +298,28 @@ const HANDOVER_MS = 4000;
  */
 
 /**
- * What the desktop application knows about its own updates, handed to the
+ * What the desktop application knows about upstream releases, handed to the
  * control plane by the application's main process. Absent everywhere else:
- * `ssh-manager control` in a browser has no application to update.
+ * `ssh-manager control` does not run release checks.
  *
  * @typedef {Object} AppUpdateSnapshot
  * @property {string} currentVersion - The version running now
- * @property {'idle'|'checking'|'available'|'downloading'|'ready'|'error'} status
- * @property {string} [version] - The version on offer (available, downloading, ready)
- * @property {number} [percent] - Download progress, 0 to 100
+ * @property {'idle'|'checking'|'available'|'error'} status
+ * @property {string} [version] - Newer upstream version found by the last successful check
+ * @property {string} [releaseUrl] - Link to the upstream release notes
  * @property {string} [checkedAt] - ISO time of the last completed check
- * @property {string} [error] - Why the last check or download failed
- * @property {'stable'|'preview'} channel - Previews are offered newer previews and the stable release
+ * @property {string} [error] - Why the last check failed
+ * @property {'stable'|'preview'} channel - Preview builds also check prereleases
  *
  * @typedef {Object} AppUpdates
  * @property {() => AppUpdateSnapshot} snapshot
  * @property {() => Promise<unknown>} check
- * @property {() => Promise<unknown>} download
- * @property {() => void} install - Quits and installs; the application restarts
  * @property {(listener: (snapshot: AppUpdateSnapshot) => void) => (() => void)} subscribe
  */
 
 export class ControlPlane {
+  #healthProbing = false;
+
   /**
    * @param {Object} options - Configuration
    * @param {string} options.socketPath - Where the engine connects
@@ -738,26 +767,42 @@ export class ControlPlane {
     if (req.method === 'POST' && url.pathname === '/api/agents/use') {
       return this.#readJsonBody(req, res, payload => this.#useAgentEngine(payload, res));
     }
-    // The desktop application's own updates: what is running, what is on offer,
-    // and the three things a person can do about it. 404 outside the application.
-    if (this.appUpdates && url.pathname.startsWith('/api/app-update')) {
+    if (this.appUpdates) {
       if (req.method === 'GET' && url.pathname === '/api/app-update') return this.#json(res, 200, this.appUpdates.snapshot());
-      if (req.method === 'POST') {
-        const action = url.pathname.slice('/api/app-update/'.length);
-        if (action === 'check' || action === 'download' || action === 'install') return this.#appUpdateAction(action, res);
-      }
+      if (req.method === 'POST' && url.pathname === '/api/app-update/check') return this.#checkAppUpdates(res);
     }
     if (req.method === 'DELETE' && url.pathname === '/api/hostkey') {
       return this.#forgetHostKey(url.searchParams.get('host'), url.searchParams.get('port'), res);
     }
     if (req.method === 'POST' && url.pathname === '/api/health') {
-      return this.#probeHealth(url.searchParams.get('name'), res);
+      if (Number(req.headers['content-length']) > 0 || req.headers['transfer-encoding']) {
+        return this.#readJsonBody(req, res, ({ servers }) => {
+          if (!Array.isArray(servers) || servers.length === 0 ||
+              servers.some(name => typeof name !== 'string' || !name.trim())) {
+            return this.#json(res, 400, { error: 'Select at least one server to check' });
+          }
+          return this.#probeHealth(servers, res);
+        });
+      }
+      const name = url.searchParams.get('name');
+      return this.#probeHealth(name === null ? null : [name], res);
     }
     if (req.method === 'GET' && url.pathname === '/api/streams') {
       const id = url.searchParams.get('id');
       return this.#json(res, 200, id ? { stream: this.streams.get(id) } : { streams: this.streams.list() });
     }
     if (req.method === 'GET' && url.pathname === '/api/servers') return this.#serveServers(res);
+    if (req.method === 'POST' && url.pathname === '/api/servers/test') return this.#testServer(req, res);
+    if (req.method === 'POST' && url.pathname === '/api/tssh/hosts') {
+      return this.#readJsonBody(req, res, async payload => {
+        try {
+          const hosts = await listTSSHHosts({ tsshPath: payload.tsshPath, tsshConfigPath: payload.tsshConfigPath });
+          return this.#json(res, 200, { hosts });
+        } catch (error) {
+          return this.#json(res, 502, { error: error.message });
+        }
+      });
+    }
     if (req.method === 'GET' && url.pathname === '/api/vault/status') return this.#vaultStatus(res);
     if (req.method === 'POST' && url.pathname === '/api/vault/backup') return this.#vaultBackup(req, res);
     if (req.method === 'POST' && url.pathname === '/api/vault/restore') return this.#vaultRestore(req, res);
@@ -1011,9 +1056,14 @@ export class ControlPlane {
    * something in them come back. The count is part of the answer: "23 servers"
    * is a reason to click, "FileZilla" on its own is a question.
    */
-  #importSources(res) {
+  async #importSources(res) {
     /** @type {{id: string, label: string, count: number}[]} */
     const found = [];
+
+    try {
+      const { servers, source } = await importTSSHHosts();
+      if (servers.length) found.push({ id: 'tssh', label: source, count: servers.length });
+    } catch { /* tssh is optional; the other importers remain available */ }
 
     for (const [id, candidates] of Object.entries(WELL_KNOWN)) {
       const file = candidates().find(path => fs.existsSync(path));
@@ -1049,7 +1099,7 @@ export class ControlPlane {
    * @param {import('http').ServerResponse} res - Response
    */
   #importPreview(req, res) {
-    this.#readJsonBody(req, res, payload => {
+    this.#readJsonBody(req, res, async payload => {
       /** @type {string|null} */
       let temporary = null;
       try {
@@ -1058,7 +1108,9 @@ export class ControlPlane {
         /** @type {string[]} */
         const warnings = [];
 
-        if (payload.source === 'transmit') {
+        if (payload.source === 'tssh') {
+          ({ servers, source } = await importTSSHHosts({ tsshPath: payload.tsshPath, tsshConfigPath: payload.tsshConfigPath }));
+        } else if (payload.source === 'transmit') {
           servers = readTransmit(warnings);
           source = 'Transmit favourites';
         } else if (payload.source) {
@@ -1103,17 +1155,38 @@ export class ControlPlane {
     this.#readJsonBody(req, res, payload => {
       const servers = Array.isArray(payload.servers) ? payload.servers : [];
       if (!servers.length) return this.#json(res, 400, { error: 'Nothing to import' });
-      let written = 0;
       try {
-        for (const server of servers) {
-          const { name, ...config } = server;
-          if (!name || !config.host) continue;
-          this.store.setServer(String(name), config);
-          written++;
-        }
+        this.store.updateServers(existing => {
+          const pending = Object.create(null);
+          const permissions = payload.permissions || {};
+          for (const server of servers) {
+            const patch = { ...server };
+            const key = String(patch.name || '').trim().toLowerCase();
+            if (Object.hasOwn(pending, key)) {
+              throw Object.assign(new Error('Duplicate server name in import'), { status: 400 });
+            }
+            const replacing = Object.hasOwn(existing, key);
+            if (replacing && payload.replace !== true) {
+              throw Object.assign(new Error('Enable replacement before importing existing servers'), { status: 409 });
+            }
+            for (const field of ['mode', 'approval', 'allowPatterns', 'denyPatterns']) {
+              if (replacing && payload.preservePermissions !== false) {
+                delete patch[field];
+              } else if (Object.hasOwn(permissions, field)) {
+                patch[field] = permissions[field];
+              } else if (replacing && (field === 'allowPatterns' || field === 'denyPatterns')) {
+                patch[field] = [];
+              }
+            }
+            const { name, config } = prepareServerWrite(existing, patch);
+            pending[name] = config;
+          }
+          return pending;
+        });
       } catch (error) {
-        return this.#json(res, 500, { error: error.message });
+        return this.#json(res, error.status || 500, { error: error.message });
       }
+      const written = servers.length;
       logger.info('Servers imported from the control plane', { count: written });
       this.#broadcast({ type: 'servers' });
       return this.#json(res, 200, { ok: true, written });
@@ -1309,10 +1382,10 @@ export class ControlPlane {
       let done = 0;
 
       await executeOnGroup(name, async serverName => {
-        const config = vault[serverName];
-        if (!config) throw new Error(`${serverName} is not in the vault`);
         let ssh;
+        let reported = false;
         try {
+          if (!Object.hasOwn(vault, serverName)) throw new Error(`${serverName} is not in the vault`);
           ssh = await connectServer(serverName, vault, { readyTimeout: 15000, actor: 'human' });
           const result = await ssh.execCommand(command, { timeout: 120000 });
           done++;
@@ -1320,12 +1393,21 @@ export class ControlPlane {
             type: 'group-run', id, state: 'progress', done, server: serverName,
             code: result.code, stdout: result.stdout, stderr: result.stderr,
           });
+          reported = true;
+          if (result.code !== 0) throw new Error(result.stderr || `Command exited with code ${result.code}`);
           return result;
+        } catch (error) {
+          if (!reported) {
+            done++;
+            this.#broadcast({ type: 'group-run', id, state: 'progress', done, server: serverName,
+              code: -1, stdout: '', stderr: error.message });
+          }
+          throw error;
         } finally {
           try { ssh?.dispose(); } catch { /* best effort */ }
         }
       }).then(
-        () => this.#broadcast({ type: 'group-run', id, state: 'done', done }),
+        result => this.#broadcast({ type: 'group-run', id, state: result.summary.failed ? 'failed' : 'done', done }),
         error => this.#broadcast({ type: 'group-run', id, state: 'failed', error: error.message })
       );
     });
@@ -1513,30 +1595,58 @@ export class ControlPlane {
    */
   #saveServer(req, res) {
     this.#readJsonBody(req, res, payload => {
-      const name = String(payload.name || '').trim().toLowerCase();
-      if (!name || !/^[a-z0-9_]+$/.test(name)) {
-        return this.#json(res, 400, { error: 'Name must use letters, digits and underscores only' });
-      }
-      if (!payload.host) return this.#json(res, 400, { error: 'A host is required' });
-      if (payload.mode && !VALID_MODES.has(payload.mode)) {
-        return this.#json(res, 400, { error: 'Invalid security mode' });
-      }
-      if (payload.approval && !VALID_APPROVAL_MODES.has(payload.approval)) {
-        return this.#json(res, 400, { error: 'Invalid approval mode' });
-      }
-
+      let name;
       try {
         // The UI shows only some fields. Omitting proxy, platform, audit or
         // policy settings while changing a port must leave them intact.
-        const existing = this.store.getAllDecrypted()[name] || {};
-        const config = mergeServerPatch(existing, payload);
-        this.store.setServer(name, config);
+        this.store.updateServers(existing => {
+          const prepared = prepareServerWrite(existing, payload);
+          name = prepared.name;
+          return { [name]: prepared.config };
+        });
       } catch (error) {
-        return this.#json(res, 500, { error: error.message });
+        return this.#json(res, error.status || 500, { error: error.message });
       }
       logger.info('Server saved from the control plane', { server: name });
       this.#broadcast({ type: 'servers' });
       return this.#json(res, 200, { ok: true, name });
+    });
+  }
+
+  /** Test the current form without saving it or executing a supplied command. */
+  #testServer(req, res) {
+    this.#readJsonBody(req, res, async payload => {
+      const { useSavedConfig, ...draft } = payload;
+      if (typeof draft.host !== 'string' || !draft.host.trim()) return this.#json(res, 400, { error: 'A host is required' });
+      const name = String(draft.name || '').trim().toLowerCase() || 'connection_test';
+      let ssh;
+      const started = Date.now();
+      try {
+        const saved = this.store.getAllDecrypted();
+        let config = serverFormConfig({}, draft);
+        if (useSavedConfig === true && Object.hasOwn(saved, name)) {
+          const existing = saved[name];
+          const edited = serverFormConfig(existing, draft);
+          // A same-name draft can point at a different login. Reuse stored
+          // credentials only from the existing entry for the same route.
+          if ((existing.backend || 'ssh2') === (edited.backend || 'ssh2') && existing.host === edited.host
+              && (existing.port || 22) === (edited.port || 22)
+              && ['user', 'proxyJump', 'proxyCommand', 'tsshPath', 'tsshConfigPath']
+                .every(field => (existing[field] || '') === (edited[field] || ''))) {
+            config = edited;
+          }
+        }
+        ssh = await connectServer(name, { ...saved, [name]: config }, { readyTimeout: 8000, actor: 'human' });
+        const result = await ssh.execCommand('echo connection-ok', { timeout: 8000 });
+        if (result.code !== 0 || !result.stdout.includes('connection-ok')) {
+          return this.#json(res, 502, { error: result.stderr || `Connection check failed (exit ${result.code})` });
+        }
+        return this.#json(res, 200, { ok: true, backend: config.backend || 'ssh2', tookMs: Date.now() - started });
+      } catch (error) {
+        return this.#json(res, 502, { error: error.message });
+      } finally {
+        try { ssh?.dispose(); } catch { /* best effort */ }
+      }
     });
   }
 
@@ -1721,12 +1831,7 @@ export class ControlPlane {
 
       try {
         ssh = await connectServer(name, servers, { readyTimeout: 15000, actor: 'human' });
-        const stream = await new Promise((resolve, reject) => {
-          ssh.client.shell(
-            { term: 'xterm-256color', cols, rows },
-            (error, channel) => (error ? reject(error) : resolve(channel))
-          );
-        });
+        const stream = await ssh.requestShell({ term: 'xterm-256color', cols, rows });
 
         const entry = this.#registerTerminal(id, {
           label: name,
@@ -2120,7 +2225,7 @@ export class ControlPlane {
   async #sftp(name) {
     const revision = this.#vaultRevision();
     const existing = this.sftpPool.get(name);
-    if (existing && existing.revision === revision) {
+    if (existing && existing.revision === revision && existing.ssh.isConnected() && !existing.sftp.destroyed) {
       if (existing.timer) clearTimeout(existing.timer);
       existing.timer = setTimeout(() => this.#releaseSftp(name), SFTP_IDLE_MS);
       return existing.sftp;
@@ -2378,34 +2483,17 @@ export class ControlPlane {
   }
 
   /**
-   * Check for an update, download the one on offer, or restart into it. Each is a
-   * deliberate click: nothing here downloads or restarts by itself, because the
-   * application holds SSH connections and the approval socket agents wait on.
+   * Check for a newer upstream release.
    *
-   * @param {'check'|'download'|'install'} action
    * @param {import('http').ServerResponse} res - Response
    */
-  async #appUpdateAction(action, res) {
+  async #checkAppUpdates(res) {
     const updates = /** @type {AppUpdates} */ (this.appUpdates);
     try {
-      const { status } = updates.snapshot();
-      if (action === 'download' && status !== 'available') {
-        return this.#json(res, 409, { error: 'There is no update on offer to download', snapshot: updates.snapshot() });
-      }
-      if (action === 'install' && status !== 'ready') {
-        return this.#json(res, 409, { error: 'No update has been downloaded yet', snapshot: updates.snapshot() });
-      }
-      if (action === 'install') {
-        // Answer first: the application is about to quit, and the page should
-        // be told before it loses its connection.
-        this.#json(res, 200, { ok: true, restarting: true });
-        setTimeout(() => updates.install(), 200);
-        return;
-      }
-      await updates[action]();
+      await updates.check();
       return this.#json(res, 200, updates.snapshot());
     } catch (error) {
-      logger.warn('Application update action failed', { action, error: error.message });
+      logger.warn('Upstream release check failed', { error: error.message });
       return this.#json(res, 500, { error: error.message, snapshot: updates.snapshot() });
     }
   }
@@ -2592,7 +2680,7 @@ export class ControlPlane {
   }
 
   /**
-   * Probe one server's health, or every server when no name is given.
+   * Probe selected servers, or every server when no selection is given.
    *
    * The control plane opens its own SSH connection for this: it holds the
    * vault, so it has the credentials, and the MCP server is driven by an agent
@@ -2604,10 +2692,13 @@ export class ControlPlane {
    * an SSH handshake, and a control plane that connects to every production box
    * on a timer would be worse than no dashboard at all.
    *
-   * @param {string|null} name - Server to probe, or null for all
+   * @param {string[]|null} names - Servers to probe, or null for all
    * @param {import('http').ServerResponse} res - Response
    */
-  async #probeHealth(name, res) {
+  async #probeHealth(names, res) {
+    if (this.#healthProbing) {
+      return this.#json(res, 409, { error: 'A health check is already running' });
+    }
     /** @type {Record<string, any>} */
     let servers = {};
     try {
@@ -2616,15 +2707,17 @@ export class ControlPlane {
       return this.#json(res, 500, { error: `Cannot read the vault: ${error.message}` });
     }
 
-    const targets = name ? [name.toLowerCase()].filter(n => servers[n]) : Object.keys(servers);
+    const targets = names === null ? Object.keys(servers) : [...new Set(names.map(name => name.trim().toLowerCase()))];
+    if (targets.some(name => !Object.hasOwn(servers, name))) {
+      return this.#json(res, 404, { error: 'A selected server no longer exists' });
+    }
     if (targets.length === 0) {
       return this.#json(res, 200, { results: [] });
     }
 
     const thresholds = this.#readThresholds();
 
-    // In parallel: one slow or unreachable machine must not delay the others.
-    const results = await Promise.all(targets.map(async serverName => {
+    const probe = async serverName => {
       const config = { ...servers[serverName], name: serverName };
       const started = Date.now();
       let ssh;
@@ -2634,6 +2727,7 @@ export class ControlPlane {
         // and the operator would rather see that than watch a spinner.
         ssh = await connectServer(serverName, servers, { readyTimeout: 8000, actor: 'human' });
         const result = await ssh.execCommand(buildComprehensiveHealthCheckCommand(), { timeout: 20000 });
+        if (result.code !== 0) throw new Error(result.stderr || `Health check exited with code ${result.code}`);
         const health = parseComprehensiveHealthCheck(result.stdout);
         // Crossings are computed here rather than in the page: the same answer
         // has to serve a notification, and a threshold evaluated in a browser
@@ -2651,15 +2745,33 @@ export class ControlPlane {
           host: config.host,
           reachable: false,
           tookMs: Date.now() - started,
+          timedOut: error.code === 'ETIMEDOUT' || /\b(?:timeout|timed out)\b/i.test(error.message),
           error: error.message,
         };
       } finally {
         try { ssh?.dispose(); } catch { /* best effort */ }
       }
-    }));
+    };
 
-    this.#broadcast({ type: 'health', results });
-    return this.#json(res, 200, { results });
+    // Workers pick up the next host as soon as they finish, without opening a
+    // connection to every host at once. One batch at a time keeps that cap
+    // intact when several windows use the same control plane.
+    this.#healthProbing = true;
+    try {
+      const results = new Array(targets.length);
+      let next = 0;
+      await Promise.all(Array.from({ length: Math.min(targets.length, HEALTH_PROBE_CONCURRENCY) }, async () => {
+        while (next < targets.length && !res.destroyed) {
+          const i = next++;
+          results[i] = await probe(targets[i]);
+        }
+      }));
+      if (res.destroyed) return;
+      this.#broadcast({ type: 'health', results });
+      return this.#json(res, 200, { results });
+    } finally {
+      this.#healthProbing = false;
+    }
   }
 
   /**

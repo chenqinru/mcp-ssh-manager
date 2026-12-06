@@ -6,6 +6,13 @@ The desktop release workflow builds macOS arm64/x64, Windows x64/arm64 (one NSIS
 installer), and Linux x64 (AppImage and deb). Linux desktop support must pass its
 first complete CI rehearsal before it is announced as available.
 
+Before signing, the packaging hook removes unused `node-pty` prebuilds and
+debug files, while keeping the target's terminal binaries and runtime helpers.
+The app archive has a single file allowlist so previous builds are not bundled
+when the output directory changes. Electron still provides its own browser
+runtime; users who prefer a smaller install can run `ssh-manager control` and
+use the same management page in their browser.
+
 Linux CI installs the generated `.deb` and smoke-tests the installed application
 as an unprivileged user under Xvfb. Its post-install configures the application’s
 AppArmor profile and Chromium sandbox permissions. AppImage startup is a
@@ -24,21 +31,21 @@ release check.
 2. Update root/desktop package manifests and lockfiles, plus both version fields
    in `server.json`. `scripts/release-version.mjs` checks their agreement.
 3. For a candidate, use a version such as `4.0.0-beta.1` and its exact
-   `v4.0.0-beta.1` tag. **`alpha` or `beta`, never `rc`**: electron-updater lets
-   an alpha or beta build take the newest release, stable included, but treats
-   any other name as a custom channel that only follows its own kind — everyone
-   who installed an `rc` would stay on it after the stable shipped.
-   `finalize-artifacts.mjs` refuses any other name for a desktop build. `release.yml` publishes with npm provenance to **next**, creates a draft
+   `v4.0.0-beta.1` tag. Desktop release artifacts use `alpha` or `beta`
+   to stay compatible with the updater in earlier desktop versions.
+   `finalize-artifacts.mjs` enforces this convention. `release.yml` publishes
+   with npm provenance to **next**, creates a draft
    prerelease on GitHub, and leaves stable Homebrew and npm `latest` alone.
 4. Run **Release desktop apps** with `publish: false` against the candidate.
    Install the artifacts on clean machines and verify imports, old configuration,
    approvals, terminal, transfers, groups and persistence after restart. The CI
    smoke launches the packaged application with an isolated home, renders its
-   real interface, writes a group outside the application, and runs a native PTY.
-5. Verify an actual desktop update from an earlier installed candidate. A build
-   or a download test alone does not prove quit/install/restart works. Confirm
-   servers, vault, saved commands and groups survive. Stable clients must not be
-   offered a candidate release.
+   real interface, writes a group outside the application, and opens terminals
+   using the desktop and engine copies of `node-pty`.
+5. Verify that Options → Updates links to the expected upstream GitHub release.
+   Stable builds show newer stable releases. Preview builds can show newer
+   previews or stable releases. Manually upgrade from an earlier installed
+   candidate and confirm that servers, vault, saved commands and groups survive.
 6. Publish the desktop workflow against the **exact version tag** only when all
    candidates pass. It builds without upload credentials, signs, notarizes and
    staples, smoke tests, verifies signatures, regenerates final metadata and DMG

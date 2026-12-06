@@ -464,10 +464,17 @@ export class SecretStore {
    * @param {Record<string, any>} config - Server config in loader (camelCase) shape
    */
   setServer(name, config) {
+    return this.updateServers(() => ({ [name]: config }));
+  }
+
+  /** Compute and atomically save edits against the current vault under its write lock.
+   * @param {(existing: Record<string, any>) => Record<string, any>} update
+   */
+  updateServers(update) {
     return this.#withWriteLock(() => {
       // A cached key must not permit an edit to conceal damage that happened
       // since unlocking. Backups and edits are all-or-nothing reads.
-      this.getAllDecrypted();
+      const servers = update(this.getAllDecrypted());
       const data = this.read();
       // A metadata-only vault gives us no ciphertext against which to test a
       // cached key. Resolve it afresh before introducing a credential.
@@ -477,14 +484,16 @@ export class SecretStore {
           { code: 'VAULT_KEY_MISMATCH' });
       }
       this.unlock();
-      /** @type {Record<string, any>} */
-      const stored = {};
-      for (const [field, value] of Object.entries(config)) {
-        if (value === undefined || value === null) continue;
-        stored[field] = value;
+      for (const [name, config] of Object.entries(servers)) {
+        /** @type {Record<string, any>} */
+        const stored = {};
+        for (const [field, value] of Object.entries(config)) {
+          if (value === undefined || value === null) continue;
+          stored[field] = value;
+        }
+        Object.defineProperty(data.servers, name.toLowerCase(), { value: mapSecrets(stored,
+          value => encryptValue(value, /** @type {Buffer} */ (this.key))), enumerable: true, configurable: true, writable: true });
       }
-      Object.defineProperty(data.servers, name.toLowerCase(), { value: mapSecrets(stored,
-        value => encryptValue(value, /** @type {Buffer} */ (this.key))), enumerable: true, configurable: true, writable: true });
       this.write(data);
     });
   }

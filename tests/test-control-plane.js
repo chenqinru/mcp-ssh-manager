@@ -18,6 +18,8 @@ import { requestDecision, buildRequest } from '../src/approval.js';
 import { tunnelStatePath } from '../src/tunnel-manager.js';
 import { streamSocketPath } from '../src/live-stream.js';
 import net from 'net';
+import { once } from 'node:events';
+import ssh2 from 'ssh2';
 
 let passed = 0;
 function ok(label) { console.log(`\x1b[32m✓\x1b[0m ${passed + 1}. ${label}`); passed++; }
@@ -440,6 +442,7 @@ async function testHealthProbe() {
   process.env.SSH_MANAGER_KEY_SOURCE = 'file';
   process.env.SSH_MANAGER_HOME = scratch;
   const vaultPath = path.join(scratch, 'health.json');
+  process.env.SSH_MANAGER_KNOWN_HOSTS = path.join(scratch, 'health-known-hosts');
   const { plane, base } = await startPlane({ vaultPath });
   const q = `token=${plane.token}`;
 
@@ -447,38 +450,96 @@ async function testHealthProbe() {
   assert.deepStrictEqual(none.results, [], 'an empty vault must probe nothing rather than error');
   ok('probing with no server returns an empty result, not an error');
 
-  // 203.0.113.x is TEST-NET-3: reserved for documentation, guaranteed not to
-  // route anywhere. The probe must report it, not hang or throw.
-  plane.store.setServer('ghost', { host: '203.0.113.99', user: 'nobody', password: 'x' });
-  plane.store.setServer('ghost2', { host: '203.0.113.98', user: 'nobody', password: 'x' });
+  const requests = new Set();
+  let active = 0;
+  let peak = 0;
+  const hostKey = ssh2.utils.generateKeyPairSync('ed25519').private;
+  const connections = new Set();
+  const sshd = new ssh2.Server({ hostKeys: [hostKey] }, client => {
+    connections.add(client);
+    client.on('close', () => connections.delete(client));
+    client.on('error', () => {});
+    let user;
+    client.on('authentication', ctx => {
+      user = ctx.username;
+      requests.add(user);
+      if (user === 'offline') ctx.reject();
+      else if (user === 'saved_login' || user === 'new_login') {
+        if (ctx.method === 'password' && ctx.password === 'fixture') ctx.accept();
+        else ctx.reject(['password']);
+      }
+      else ctx.accept();
+    });
+    client.on('ready', () => client.on('session', accept => accept().on('exec', (acceptExec, _reject, info) => {
+      const stream = acceptExec();
+      if (info.command === 'echo connection-ok') {
+        stream.write('connection-ok\n');
+        stream.exit(0);
+        stream.end();
+        return;
+      }
+      peak = Math.max(peak, ++active);
+      setTimeout(() => {
+        active--;
+        stream.exit(0);
+        stream.end();
+      }, 250);
+    })));
+  });
+  await new Promise(resolve => sshd.listen(0, '127.0.0.1', resolve));
+  const endpoint = `/api/health?${q}`;
+  const select = servers => call(base, endpoint, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ servers }),
+  });
+  try {
+    const names = Array.from({ length: 6 }, (_, i) => `node${i}`);
+    for (const name of [...names, 'offline']) {
+      plane.store.setServer(name, { host: '127.0.0.1', port: sshd.address().port, user: name, password: 'fixture' });
+    }
+    assert.strictEqual((await select([])).status, 400);
+    assert.strictEqual((await select([names[0], 'missing'])).status, 404);
+    assert.strictEqual(requests.size, 0, 'invalid selections must not connect to any host');
 
-  const started = Date.now();
-  const res = await call(base, `/api/health?${q}`, { method: 'POST' });
-  const body = await res.json();
-  const elapsed = Date.now() - started;
+    const connected = once(sshd, 'connection');
+    const selection = select([...names, 'NODE0']);
+    await Promise.race([connected, selection]);
+    assert.strictEqual((await select(['offline'])).status, 409, 'overlapping requests must not bypass the cap');
+    const selected = await selection;
+    assert.strictEqual(selected.status, 200);
+    const { results } = await selected.json();
+    assert.deepStrictEqual(results.map(result => result.server), names);
+    assert.ok(results.every(result => result.reachable && typeof result.tookMs === 'number'));
+    assert.deepStrictEqual(requests, new Set(names), 'only selected hosts must be contacted');
+    assert.strictEqual(peak, 4, 'a batch must run up to four health probes at a time');
+    ok('multi-server checks contact only the selected hosts and cap concurrent probes at four');
 
-  assert.strictEqual(res.status, 200, 'an unreachable server is a result, not an HTTP error');
-  assert.strictEqual(body.results.length, 2, 'both servers must be reported');
-  for (const result of body.results) {
-    assert.strictEqual(result.reachable, false, 'a TEST-NET address cannot be reachable');
-    assert.ok(result.error, 'the reason must be reported so the screen can show it');
-    assert.ok(typeof result.tookMs === 'number', 'how long it took must be reported');
+    const named = await (await call(base, `${endpoint}&name=offline`, { method: 'POST' })).json();
+    assert.strictEqual(named.results.length, 1);
+    assert.strictEqual(named.results[0].server, 'offline');
+    assert.strictEqual(named.results[0].reachable, false);
+    assert.ok(named.results[0].error);
+    ok('a single server can be probed by name and a connection failure is returned as a result');
+
+    const all = await (await call(base, endpoint, { method: 'POST' })).json();
+    assert.deepStrictEqual(new Set(all.results.map(result => result.server)), new Set([...names, 'offline']));
+    assert.strictEqual(peak, 4);
+    ok('a check of all servers uses the same concurrency cap');
+
+    const login = { name: 'saved_login', host: '127.0.0.1', port: sshd.address().port, user: 'saved_login' };
+    plane.store.setServer(login.name, { ...login, password: 'fixture' });
+    const testConnection = config => call(base, `/api/servers/test?${q}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(config),
+    });
+    assert.strictEqual((await testConnection({ ...login, useSavedConfig: true })).status, 200);
+    assert.strictEqual((await testConnection(login)).status, 502);
+    assert.strictEqual((await testConnection({ ...login, user: 'new_login', useSavedConfig: true })).status, 502);
+    assert.strictEqual((await testConnection({ ...login, user: 'new_login', password: 'fixture' })).status, 200);
+    assert.strictEqual(plane.store.getAllDecrypted().saved_login.user, login.user);
+    ok('connection tests reuse credentials for the saved login only and never save a draft');
+  } finally {
+    for (const connection of connections) connection.end();
+    await new Promise(resolve => sshd.close(resolve));
   }
-  ok(`unreachable servers are reported as results, with a reason (${elapsed} ms for two)`);
-
-  // Probed in parallel: two unreachable hosts must not take twice as long as
-  // one, or a dashboard over ten servers would be unusable.
-  const oneStarted = Date.now();
-  await call(base, `/api/health?${q}&name=ghost`, { method: 'POST' });
-  const oneElapsed = Date.now() - oneStarted;
-  assert.ok(elapsed < oneElapsed * 1.8,
-    `two servers (${elapsed} ms) must not cost twice one (${oneElapsed} ms) — probes must run in parallel`);
-  ok('servers are probed in parallel, so one slow host does not hold up the rest');
-
-  const named = await (await call(base, `/api/health?${q}&name=ghost`, { method: 'POST' })).json();
-  assert.strictEqual(named.results.length, 1, 'naming a server must probe only that one');
-  assert.strictEqual(named.results[0].server, 'ghost');
-  ok('a single server can be probed by name');
 
   const noToken = await call(base, '/api/health', { method: 'POST' });
   assert.strictEqual(noToken.status, 401, 'probing must require the token like everything else');

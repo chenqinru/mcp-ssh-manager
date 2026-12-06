@@ -1,0 +1,18 @@
+# 项目服务器配置；用 SSH_CONFIG_PATH 指向此文件。
+# 只登记允许 MCP 使用的 tssh 别名，不复制地址、账号或凭据。
+[ssh_servers.production]
+backend = "tssh"
+host = "my-tssh-alias"
+
+# 可选：桌面启动的进程可能找不到终端 PATH 中的 tssh。
+# tssh_path = "/opt/homebrew/bin/tssh"
+
+# 可选：传给 tssh -F；不设置时沿用 tssh 自己的默认配置。
+# tssh_config_path = "~/.ssh/config"
+
+# 以下是项目自己的执行与权限设置，继续按原规则生效。
+# default_dir = "/srv/app"
+# group = "production"
+# mode = "readonly"
+# transfer_root = "/absolute/path/to/transfers"
+# audit_log = "/absolute/path/to/production-audit.jsonl"

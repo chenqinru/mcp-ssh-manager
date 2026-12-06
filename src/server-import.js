@@ -28,6 +28,7 @@ import path from 'path';
 import { execFileSync } from 'child_process';
 import { readSheet } from './xlsx.js';
 import { logger } from './logger.js';
+import { listTSSHHosts } from './tssh-hosts.js';
 
 /**
  * @typedef {object} ImportedServer
@@ -41,6 +42,9 @@ import { logger } from './logger.js';
  * @property {string} [group]
  * @property {string} [platform]
  * @property {string} [proxyJump]
+ * @property {'ssh2'|'tssh'} [backend]
+ * @property {string} [tsshPath]
+ * @property {string} [tsshConfigPath]
  */
 
 /** The columns a spreadsheet or CSV may use, and what each becomes. */
@@ -363,6 +367,25 @@ export const READERS = [
 ];
 
 /* ------------------------------------------------------------- entry points */
+
+/** Reuse exactly the same tssh host lookup as the Add Server picker. */
+/** @param {{ tsshPath?: string, tsshConfigPath?: string }} [options] */
+export async function importTSSHHosts(options = {}) {
+  const hosts = await listTSSHHosts(options);
+  const names = new Set();
+  const servers = hosts.map(host => {
+    const base = slug(host.alias);
+    let name = base;
+    for (let suffix = 2; names.has(name); suffix++) name = `${base}_${suffix}`;
+    names.add(name);
+    return { name, backend: /** @type {'tssh'} */ ('tssh'), host: host.alias,
+      ...(host.group ? { group: host.group } : {}),
+      ...(options.tsshPath ? { tsshPath: options.tsshPath } : {}),
+      ...(options.tsshConfigPath ? { tsshConfigPath: options.tsshConfigPath } : {}),
+    };
+  });
+  return { servers, source: 'tssh configured hosts', warnings: [] };
+}
 
 /** Where each application keeps its list, when it keeps one somewhere findable. */
 export const WELL_KNOWN = {

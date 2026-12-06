@@ -73,13 +73,9 @@ export function Sidebar() {
   } = useWorkspace()
   const serverCount = useServersStore(s => s.servers.length)
 
-  // A newer version of the application, or one downloaded and waiting for a
-  // restart. Only the desktop application has any (elsewhere `info` is null).
-  // Said here because an update only visible in a menu nobody opens is an
-  // update nobody installs; the details and the buttons are in Options → Updates.
   const update = useAppUpdate(s => s.info)
   const setOptionsTab = useWorkspace(s => s.setOptionsTab)
-  const updateStatus = update && ['available', 'downloading', 'ready'].includes(update.status) ? update.status : null
+  const upstreamVersion = update?.version
   const openUpdates = () => { setOptionsTab('updates'); setView('options') }
 
   // A panel icon, which is what this button does. It used to be a cross, and a
@@ -189,7 +185,7 @@ export function Sidebar() {
           only needs a look when it is not fine, and then it says so loudly at
           the top of the page as well. */}
       <div className="flex flex-col gap-1.5 px-2 pb-3 pt-2">
-        {sidebarExpanded && update && updateStatus && (
+        {sidebarExpanded && upstreamVersion && (
           <button
             type="button"
             onClick={openUpdates}
@@ -198,10 +194,10 @@ export function Sidebar() {
             <ArrowUpCircle className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
             <span className="min-w-0 flex-1">
               <span className="block font-bold">
-                {updateStatus === 'ready' ? tr("Restart to update") : updateStatus === 'downloading' ? tr("Downloading update") : tr("Update available")}
+                {tr("Upstream update available")}
               </span>
               <span className="block truncate text-muted-foreground">
-                {updateStatus === 'downloading' ? `${update.percent ?? 0}%` : tr("Version {{v0}}", { v0: update.version })}
+                {tr("Version {{v0}}", { v0: upstreamVersion })}
               </span>
             </span>
           </button>
@@ -209,7 +205,7 @@ export function Sidebar() {
         <SidebarItem
           icon={Settings}
           label={tr("Options")}
-          dot={updateStatus !== null}
+          dot={Boolean(upstreamVersion)}
           dotLabel={tr("update available")}
           active={activeTabId === null && view === 'options'}
           expanded={sidebarExpanded}

@@ -10,6 +10,8 @@ directories:
 # resource instead — see extraResources — because ssh2 loads optional native
 # bindings at runtime and those cannot be read from inside an archive.
 files:
+  # Keep one allowlist for every platform. Platform-specific `files` filters
+  # can make electron-builder start from **/* and archive a previous output.
   - main.js
   - locale.mjs
   - native-menu.mjs
@@ -26,17 +28,16 @@ files:
   - resources/trayTemplate.png
   - resources/trayTemplate@2x.png
   # A shell on *this* machine needs a pseudo-terminal, and allocating one needs
-  # a native module. It lives here rather than in the engine on purpose: the
-  # engine is published on npm and installs on machines with no compiler, while
-  # this is built with a toolchain. node-pty ships N-API prebuilds, so Electron
-  # loads them as they are — nothing is rebuilt.
+  # a native module. The desktop builds can use a toolchain, and node-pty
+  # ships Node-API prebuilds for macOS and Windows.
   - node_modules/node-pty/lib/**/*
   - node_modules/node-pty/package.json
   - node_modules/node-pty/prebuilds/**/*
   - node_modules/node-pty/build/Release/**/*
-  # Sources, headers and the winpty tree: needed to *build* node-pty, never to
-  # run it.
+  # Sources, headers and debug files are unused at runtime.
   - '!node_modules/node-pty/{src,deps,scripts,third_party,typings}/**'
+  - '!node_modules/node-pty/**/*.{pdb,map,d.ts,test.js}'
+  - '!node_modules/node-pty/**/*.dSYM/**'
 
 # The pty binary and its spawn helper are executed, and nothing executes from
 # inside an asar — it is an archive, not a filesystem.
@@ -44,9 +45,9 @@ asarUnpack:
   - node_modules/node-pty/prebuilds/**
   - node_modules/node-pty/build/Release/**
 
-# node-pty's tarball ships spawn-helper without its executable bit, and without
-# it every local shell dies on `posix_spawnp failed`. Restored before signing,
-# because a nested Mach-O executable has to be signed as one.
+# Prune unused node-pty platforms/architectures and debug files from both the
+# engine and unpacked native modules, then restore spawn-helper's executable bit.
+# Both run before signing so signatures cover the final runtime files.
 afterPack: ./after-pack.cjs
 
 extraResources:
@@ -82,8 +83,8 @@ extraResources:
       - '!**/.bin/**'
 
 mac:
-  files:
-    - '!node_modules/node-pty/prebuilds/win32-*/**'
+  # The .icns canvas includes 100px of transparent space around an 824px tile.
+  icon: resources/icon-mac.png
   category: public.app-category.developer-tools
   target:
     - target: dmg
@@ -117,8 +118,6 @@ dmg:
   sign: true
 
 win:
-  files:
-    - '!node_modules/node-pty/prebuilds/darwin-*/**'
   target:
     - target: nsis
       arch: [x64, arm64]
@@ -135,8 +134,6 @@ nsis:
   deleteAppDataOnUninstall: false
 
 linux:
-  files:
-    - '!node_modules/node-pty/prebuilds/{darwin,win32}-*/**'
   target:
     - AppImage
     - deb
@@ -144,11 +141,8 @@ linux:
   maintainer: bvisible
   artifactName: ${productName}-${version}-${arch}.${ext}
 
-# Where the application looks for updates, and where the release workflow puts
-# them. GitHub Releases rather than a server of our own: the repository is
-# already public, the releases already live there, and there is nothing to run
-# or pay for. electron-updater reads latest-mac.yml / latest.yml from the
-# release assets, which electron-builder writes beside the installers.
+# Keep the upstream release artifact layout for the existing release workflow.
+# Runtime release notices read GitHub metadata and do not use these installers.
 publish:
   provider: github
   owner: bvisible

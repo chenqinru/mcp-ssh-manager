@@ -109,7 +109,7 @@ function serveSftp(sftp, root) {
 }
 
 /** Create a fixture without starting a GUI or changing this process's environment. */
-export async function createCandidatePreview(engine = repo) {
+export async function createCandidatePreview(engine = repo, options = {}) {
   engine = fs.realpathSync(engine);
   for (const file of ['package.json', 'src/secret-store.js', 'cli/control.js']) {
     if (!fs.existsSync(path.join(engine, file))) throw new Error(`Candidate engine is missing ${file}`);
@@ -164,8 +164,15 @@ export async function createCandidatePreview(engine = repo) {
         const session = accept();
         session.on('sftp', start => serveSftp(start(), remote));
         session.on('exec', (start, _reject, info) => {
-          const stream = start(); stream.write(reply(info.command)); stream.exit(0); stream.end();
+          const stream = start(); stream.write(reply(info.command));
+          const token = info.command.match(/MCP_TSSH_[a-f0-9]+:/)?.[0];
+          if (token) stream.stderr.write(`\x1e${token}0\x1f`);
+          stream.exit(0); stream.end();
         });
+        if (options.serveShell) {
+          options.serveShell(session, { remote, home, reply });
+          return;
+        }
         session.on('pty', acceptPty => acceptPty?.());
         session.on('window-change', acceptResize => acceptResize?.());
         session.on('shell', start => {
@@ -205,7 +212,9 @@ export async function createCandidatePreview(engine = repo) {
          let text=''; process.stdin.on('data', chunk => text+=chunk); process.stdin.on('end', () => resolve(text));
        })))) store.setServer(name, config);`],
     { env, cwd: home, input: JSON.stringify(configs), stdio: ['pipe', 'ignore', 'pipe'], timeout: 10000 });
-    return { scratch, home, remote, env, port, password, engine, close };
+    const parsed = ssh2.utils.parseKey(key);
+    const publicHostKey = `${parsed.type} ${parsed.getPublicSSH().toString('base64')}`;
+    return { scratch, home, remote, env, port, password, publicHostKey, engine, close };
   } catch (error) { await close(); throw error; }
 }
 

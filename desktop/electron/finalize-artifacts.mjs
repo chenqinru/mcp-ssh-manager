@@ -23,17 +23,14 @@ export const digest = (file, algorithm = 'sha512') => crypto.createHash(algorith
 // the first real prerelease build produced.
 const UPDATE_METADATA = { darwin: 'latest-mac.yml', win32: 'latest.yml', linux: 'latest-linux.yml' };
 
-// Only these prerelease names can reach the stable release by themselves.
-// electron-updater lets an alpha or beta build take the newest release in the
-// feed, stable included; any other name (`rc`, `next`) is a custom channel
-// that only ever follows its own kind, so everyone who installed an `rc`
-// would stay on it after 4.0.0 shipped, waiting for an `rc` that never comes.
+// Keep the prerelease metadata compatible with earlier desktop builds that
+// use electron-updater. Only its alpha and beta channels can reach stable.
 const DESKTOP_PRERELEASE_CHANNELS = ['alpha', 'beta'];
 
 export async function finalizeArtifacts(dir, version, platform, { rebuildBlockmaps = true, yaml = null } = {}) {
   const { prerelease, channel } = releaseVersion(version);
   assert.ok(!prerelease || DESKTOP_PRERELEASE_CHANNELS.includes(channel),
-    `Desktop prereleases must be alpha or beta, not "${channel}": electron-updater never moves any other prerelease on to a stable release`);
+    `Desktop prereleases must be alpha or beta for compatibility with older desktop updaters (received "${channel}")`);
   const { load, dump } = yaml || require('js-yaml');
   for (const file of fs.readdirSync(dir).filter(name => artifact.test(name))) {
     const safe = file.replace(/ /g, '-');

@@ -23,6 +23,9 @@ import { resolveConfigOptions } from './config-paths.js';
  * @typedef {Object} ServerConfig
  * @property {string} name Normalized (lowercased) server name.
  * @property {string} host Hostname or IP address.
+ * @property {'ssh2'|'tssh'} [backend] Transport; tssh treats host as its literal destination alias.
+ * @property {string} [tsshPath] tssh executable (not a shell command).
+ * @property {string} [tsshConfigPath] Optional tssh SSH config passed with -F.
  * @property {string} [user] SSH user.
  * @property {string} [password] Password for password authentication.
  * @property {string} [keyPath] Path to the private key (`KEYPATH` / `key_path`).
@@ -265,13 +268,16 @@ export class ConfigLoader {
         this.servers.set(normalizedName, {
           name: normalizedName,
           host: serverConfig.host,
+          backend: serverConfig.backend,
+          tsshPath: serverConfig.tssh_path,
+          tsshConfigPath: serverConfig.tssh_config_path,
           user: serverConfig.user || serverConfig.username,
           password: serverConfig.password,
           keyPath: serverConfig.key_path || serverConfig.keypath || serverConfig.ssh_key,
           certPath: serverConfig.cert_path,
           agentPublicKeyPath: serverConfig.agent_public_key_path,
           passphrase: serverConfig.passphrase,
-          port: serverConfig.port || 22,
+          port: serverConfig.port || (serverConfig.backend === 'tssh' ? undefined : 22),
           defaultDir: serverConfig.default_dir || serverConfig.default_directory || serverConfig.cwd,
           sudoPassword: serverConfig.sudo_password,
           description: serverConfig.description,
@@ -345,13 +351,17 @@ export class ConfigLoader {
         const server = {
           name: serverName,
           host: value,
+          backend: env[`SSH_SERVER_${match[1]}_BACKEND`],
+          tsshPath: env[`SSH_SERVER_${match[1]}_TSSH_PATH`],
+          tsshConfigPath: env[`SSH_SERVER_${match[1]}_TSSH_CONFIG_PATH`],
           user: env[`SSH_SERVER_${match[1]}_USER`],
           password: env[`SSH_SERVER_${match[1]}_PASSWORD`],
           keyPath: env[`SSH_SERVER_${match[1]}_KEYPATH`],
           certPath: env[`SSH_SERVER_${match[1]}_CERTPATH`],
           agentPublicKeyPath: env[`SSH_SERVER_${match[1]}_AGENT_PUBLIC_KEY_PATH`],
           passphrase: env[`SSH_SERVER_${match[1]}_PASSPHRASE`],
-          port: parseInt(env[`SSH_SERVER_${match[1]}_PORT`] || '22'),
+          port: env[`SSH_SERVER_${match[1]}_PORT`] ? parseInt(env[`SSH_SERVER_${match[1]}_PORT`])
+            : env[`SSH_SERVER_${match[1]}_BACKEND`] === 'tssh' ? undefined : 22,
           defaultDir: env[`SSH_SERVER_${match[1]}_DEFAULT_DIR`],
           sudoPassword: env[`SSH_SERVER_${match[1]}_SUDO_PASSWORD`],
           description: env[`SSH_SERVER_${match[1]}_DESCRIPTION`],
@@ -434,6 +444,9 @@ export class ConfigLoader {
       };
 
       if (server.password) serverConfig.password = server.password;
+      if (server.backend) serverConfig.backend = server.backend;
+      if (server.tsshPath) serverConfig.tssh_path = server.tsshPath;
+      if (server.tsshConfigPath) serverConfig.tssh_config_path = server.tsshConfigPath;
       if (server.keyPath) serverConfig.key_path = server.keyPath;
       if (server.certPath) serverConfig.cert_path = server.certPath;
       if (server.agentPublicKeyPath) serverConfig.agent_public_key_path = server.agentPublicKeyPath;
@@ -480,13 +493,16 @@ export class ConfigLoader {
       const upperName = name.toUpperCase();
       lines.push(`# Server: ${name}`);
       lines.push(`SSH_SERVER_${upperName}_HOST=${server.host}`);
-      lines.push(`SSH_SERVER_${upperName}_USER=${server.user}`);
+      if (server.user !== undefined) lines.push(`SSH_SERVER_${upperName}_USER=${server.user}`);
+      if (server.backend) lines.push(`SSH_SERVER_${upperName}_BACKEND=${server.backend}`);
+      if (server.tsshPath) lines.push(`SSH_SERVER_${upperName}_TSSH_PATH="${server.tsshPath}"`);
+      if (server.tsshConfigPath) lines.push(`SSH_SERVER_${upperName}_TSSH_CONFIG_PATH="${server.tsshConfigPath}"`);
       if (server.password) lines.push(`SSH_SERVER_${upperName}_PASSWORD="${server.password}"`);
       if (server.keyPath) lines.push(`SSH_SERVER_${upperName}_KEYPATH=${server.keyPath}`);
       if (server.certPath) lines.push(`SSH_SERVER_${upperName}_CERTPATH=${server.certPath}`);
       if (server.agentPublicKeyPath) lines.push(`SSH_SERVER_${upperName}_AGENT_PUBLIC_KEY_PATH=${server.agentPublicKeyPath}`);
       if (server.passphrase) lines.push(`SSH_SERVER_${upperName}_PASSPHRASE="${server.passphrase}"`);
-      lines.push(`SSH_SERVER_${upperName}_PORT=${server.port || 22}`);
+      if (server.backend !== 'tssh' || server.port) lines.push(`SSH_SERVER_${upperName}_PORT=${server.port || 22}`);
       if (server.defaultDir) lines.push(`SSH_SERVER_${upperName}_DEFAULT_DIR=${server.defaultDir}`);
       if (server.sudoPassword) lines.push(`SSH_SERVER_${upperName}_SUDO_PASSWORD="${server.sudoPassword}"`);
       if (server.description) lines.push(`SSH_SERVER_${upperName}_DESCRIPTION="${server.description}"`);

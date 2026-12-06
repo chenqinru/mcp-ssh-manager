@@ -234,7 +234,7 @@ export function OptionsPage() {
   // a link to the tab from somewhere else lands on the first one instead.
   const appUpdate = useAppUpdate(s => s.info);
   const tab = optionsTab === 'updates' && !appUpdate ? 'appearance' : optionsTab;
-  const updateWaiting = appUpdate !== null && ['available', 'downloading', 'ready'].includes(appUpdate.status);
+  const updateWaiting = Boolean(appUpdate?.version);
 
   const reload = () => state.options().then(setOptions).catch(() => {});
   useEffect(() => {

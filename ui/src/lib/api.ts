@@ -36,11 +36,12 @@ async function get<T>(path: string, params?: Record<string, string | number | un
   return response.json() as Promise<T>;
 }
 
-async function post<T>(path: string, body?: unknown, params?: Record<string, string | number | undefined>): Promise<T> {
+async function post<T>(path: string, body?: unknown, params?: Record<string, string | number | undefined>, signal?: AbortSignal): Promise<T> {
   const response = await fetch(url(path, params), {
     method: 'POST',
     headers: body === undefined ? {} : { 'content-type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
+    signal,
   });
   if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error ?? response.statusText);
   return response.json() as Promise<T>;
@@ -65,6 +66,9 @@ export interface ServerConfig {
   id: string;
   name: string;
   host: string;
+  backend?: 'ssh2' | 'tssh';
+  tsshPath?: string;
+  tsshConfigPath?: string;
   port: number;
   username: string;
   password?: string;
@@ -107,6 +111,9 @@ export interface RemoteFileInfo {
 interface VaultServer {
   name: string;
   host: string;
+  backend?: 'ssh2' | 'tssh';
+  tsshPath?: string;
+  tsshConfigPath?: string;
   port?: number;
   user?: string;
   hasPassword?: boolean;
@@ -142,6 +149,9 @@ function toServerConfig(server: VaultServer): ServerConfig {
     id: server.name,
     name: server.name,
     host: server.host,
+    backend: server.backend,
+    tsshPath: server.tsshPath,
+    tsshConfigPath: server.tsshConfigPath,
     port: server.port ?? 22,
     username: server.user ?? '',
     privateKey: server.keyPath,
@@ -167,8 +177,16 @@ function toServerConfig(server: VaultServer): ServerConfig {
 export interface ImportSource { id: string; label: string; count: number }
 export interface ImportedServer {
   name: string; host: string; user?: string; port?: number;
+  backend?: 'ssh2' | 'tssh';
+  tsshPath?: string;
+  tsshConfigPath?: string;
   keyPath?: string; defaultDir?: string; group?: string;
   platform?: string; proxyJump?: string; description?: string;
+}
+export interface ImportOptions {
+  replace?: boolean;
+  preservePermissions?: boolean;
+  permissions?: Pick<ServerConfig, 'mode' | 'approval' | 'allowPatterns' | 'denyPatterns'>;
 }
 export interface ImportPreview {
   source: string;
@@ -186,46 +204,66 @@ export const imports = {
     post<ImportPreview>('/api/import/preview', body),
 
   /** Write back exactly the list that was confirmed, not the file again. */
-  apply: (servers: ImportedServer[]) =>
-    post<{ ok: boolean; written: number }>('/api/import/apply', { servers }),
+  apply: (servers: ImportedServer[], options: ImportOptions = {}) =>
+    post<{ ok: boolean; written: number }>('/api/import/apply', { servers, ...options }),
 };
 
+function serverPayload(config: ServerConfig) {
+  const agentKey = config.agentPublicKeyPath?.trim();
+  return {
+    name: config.name,
+    host: config.host,
+    backend: config.backend,
+    tsshPath: config.tsshPath,
+    tsshConfigPath: config.tsshConfigPath,
+    port: config.port,
+    user: config.username,
+    password: config.password,
+    keyPath: config.privateKey,
+    passphrase: config.passphrase,
+    defaultDir: config.defaultDirectory,
+    group: config.category,
+    mode: config.mode,
+    approval: config.approval,
+    description: config.description,
+    proxyJump: config.proxyJump,
+    proxyCommand: config.proxyCommand,
+    platform: config.platform,
+    forwardAgent: config.forwardAgent,
+    // Explicit '' when it was cleared, so a lower-priority .env cannot fill it back in.
+    agentPublicKeyPath: config.agentPublicKeyPath === undefined ? undefined : agentKey ?? '',
+    allowPatterns: config.allowPatterns,
+    denyPatterns: config.denyPatterns,
+    auditLog: config.auditLog,
+    // An agent key cannot be combined with a password, a private key or agent
+    // forwarding: the engine refuses the connection if the vault holds both. The form
+    // says so before saving; saving removes them (null removes a saved secret).
+    ...(agentKey ? { password: null, keyPath: '', forwardAgent: false } : {}),
+  };
+}
+
+export interface TSSHHost {
+  alias: string;
+  host: string;
+  user: string;
+  port: string;
+  group: string;
+}
+
 export const servers = {
+  listTsshHosts: (config: { tsshPath?: string; tsshConfigPath?: string }, signal?: AbortSignal) =>
+    post<{ hosts: TSSHHost[] }>('/api/tssh/hosts', config, undefined, signal),
   async list(): Promise<ServerConfig[]> {
     const data = await get<{ servers: VaultServer[] }>('/api/servers');
     return data.servers.map(toServerConfig);
   },
 
   async save(config: ServerConfig): Promise<void> {
-    const agentKey = config.agentPublicKeyPath?.trim();
-    await post('/api/servers', {
-      name: config.name,
-      host: config.host,
-      port: config.port,
-      user: config.username,
-      password: config.password,
-      keyPath: config.privateKey,
-      passphrase: config.passphrase,
-      defaultDir: config.defaultDirectory,
-      group: config.category,
-      mode: config.mode,
-      approval: config.approval,
-      description: config.description,
-      proxyJump: config.proxyJump,
-      proxyCommand: config.proxyCommand,
-      platform: config.platform,
-      forwardAgent: config.forwardAgent,
-      // Explicit '' when it was cleared, so a lower-priority .env cannot fill it back in.
-      agentPublicKeyPath: config.agentPublicKeyPath === undefined ? undefined : agentKey ?? '',
-      allowPatterns: config.allowPatterns,
-      denyPatterns: config.denyPatterns,
-      auditLog: config.auditLog,
-      // An agent key cannot be combined with a password, a private key or agent
-      // forwarding: the engine refuses the connection if the vault holds both. The form
-      // says so before saving; saving removes them (null removes a saved secret).
-      ...(agentKey ? { password: null, keyPath: '', forwardAgent: false } : {}),
-    });
+    await post('/api/servers', serverPayload(config));
   },
+
+  testConnection: (config: ServerConfig, useSavedConfig: boolean) =>
+    post<{ ok: true; backend: string; tookMs: number }>('/api/servers/test', { ...serverPayload(config), useSavedConfig }),
 
   async remove(name: string): Promise<void> {
     const response = await fetch(url('/api/servers', { name }), { method: 'DELETE' });
@@ -475,6 +513,7 @@ export interface HealthResult {
   host: string;
   reachable: boolean;
   tookMs: number;
+  timedOut?: boolean;
   error?: string;
   /** The engine's own shape — snake_case in places, and `disks`, not `disk`. */
   cpu?: { percent?: number; usage?: string; status?: string };
@@ -536,15 +575,9 @@ export const thresholds = {
 };
 
 export const health = {
-  /**
-   * Probed on demand, never on a timer: every probe is an SSH handshake, and a
-   * dashboard that connects to every production box on a schedule is worse
-   * than no dashboard.
-   *
-   * The server name goes in the query rather than the body — that is what the
-   * route reads, and sending it in the body silently probed everything.
-   */
-  check: (server?: string) => post<{ results: HealthResult[] }>('/api/health', undefined, { name: server }),
+  /** A probe starts only on demand. Omit the selection to check every server. */
+  check: (servers?: string[]) =>
+    post<{ results: HealthResult[] }>('/api/health', servers === undefined ? undefined : { servers }),
 };
 
 export interface ApprovalRequest {
@@ -792,22 +825,17 @@ export const agents = {
     post<{ client: AgentClient }>('/api/agents/use', { client, engine }),
 };
 
-/**
- * The desktop application's own updates, as it reports them: what is running,
- * what is on offer, and how far a download has got.
- */
+/** Installed desktop version and the last check for a newer upstream release. */
 export interface AppUpdate {
   currentVersion: string;
-  status: 'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'error';
-  /** The version on offer (available, downloading, ready). */
+  status: 'idle' | 'checking' | 'available' | 'error';
   version?: string;
-  /** Download progress, 0 to 100. */
-  percent?: number;
+  releaseUrl?: string;
   /** ISO time of the last completed check. */
   checkedAt?: string;
-  /** Why the last check or download failed. */
+  /** Why the last check failed. */
   error?: string;
-  /** A preview build is offered newer previews as well as the stable release. */
+  /** Preview builds also check prereleases. */
   channel: 'stable' | 'preview';
 }
 
@@ -820,9 +848,6 @@ export const appUpdate = {
     return response.json() as Promise<AppUpdate>;
   },
   check: () => post<AppUpdate>('/api/app-update/check'),
-  download: () => post<AppUpdate>('/api/app-update/download'),
-  /** The application quits and installs; the page loses its connection on purpose. */
-  install: () => post<{ ok: true; restarting: true }>('/api/app-update/install'),
 };
 
 export const api = { servers, groups, commands, thresholds, history, migration, files, local, transfers, shells, ssh, health, state, hostKeys, desktop, agents, appUpdate };

@@ -1,5 +1,13 @@
 import SSHManager from './ssh-manager.js';
+import TSSHManager from './tssh-manager.js';
 import { resolveServerName } from './server-aliases.js';
+
+/** Select explicitly: a misspelled backend must never fall back to ssh2. */
+export function createSSHManager(config) {
+  if (config.backend === 'tssh') return new TSSHManager(config);
+  if (config.backend && config.backend !== 'ssh2') throw new Error(`Unknown SSH backend: ${config.backend}`);
+  return new SSHManager(config);
+}
 
 // Create a socket from a proxy command (e.g., "ncat --proxy 127.0.0.1:1080 --proxy-type socks5 %h %p")
 // The command is executed through the system shell, matching OpenSSH ProxyCommand semantics,
@@ -62,6 +70,7 @@ function validateProxyChain(name, servers) {
     seen.add(current);
     const config = servers[current];
     if (!config) throw new Error(`Proxy jump server "${current}" not found`);
+    if (config.backend === 'tssh') throw new Error('An ssh2 proxy chain cannot use a tssh backend; configure the jump chain in tssh instead');
     if (!config.proxyJump) break;
     const next = resolveServerName(config.proxyJump, servers);
     if (!next) throw new Error(`Proxy jump server "${config.proxyJump}" not found`);
@@ -80,6 +89,10 @@ function validateProxyChain(name, servers) {
 export async function connectSSH(ssh, servers, { readyTimeout, resolveJump }) {
   const config = ssh.config;
   const options = readyTimeout === undefined ? {} : { readyTimeout };
+  if (config.backend === 'tssh') {
+    await ssh.connect(options);
+    return null;
+  }
   if (config.proxyJump) {
     validateProxyChain(config.name, servers);
     const jumpName = resolveServerName(config.proxyJump, servers);
@@ -133,8 +146,8 @@ export async function connectServer(name, servers, options = {}) {
   const { actor, ...connectOptions } = options;
   const canonical = resolveServerName(name, servers);
   if (!canonical) throw new Error(`Server "${name}" not found`);
-  validateProxyChain(canonical, servers);
-  const ssh = new SSHManager(connectionConfig(canonical, servers, actor));
+  if (servers[canonical].backend !== 'tssh') validateProxyChain(canonical, servers);
+  const ssh = createSSHManager(connectionConfig(canonical, servers, actor));
   const owned = [];
   const dispose = ssh.dispose.bind(ssh);
   ssh.dispose = () => {

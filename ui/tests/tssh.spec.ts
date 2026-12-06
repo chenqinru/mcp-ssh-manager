@@ -1,0 +1,55 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { test, expect, apiUrl } from './fixtures';
+
+test('tssh can be configured, tested without saving and tested from the server list', async ({ page, app }) => {
+  test.skip(process.platform === 'win32', 'POSIX executable fixture');
+  const executable = path.join(app.home, 'fake tssh.mjs');
+  await fs.writeFile(executable, `#!${process.execPath}
+import { spawn } from 'node:child_process';
+spawn('/bin/bash', ['--noprofile', '--norc', '-i'], { stdio: 'inherit' })
+  .on('exit', code => process.exit(code ?? 1));
+`, { mode: 0o700 });
+  await page.goto(app.url);
+  const welcome = page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true });
+  await welcome.click();
+  await page.getByRole('button', { name: 'Add a server', exact: true }).first().click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Name', { exact: true }).fill('tssh_page');
+  await dialog.getByLabel('Connection backend').selectOption('tssh');
+  await expect(dialog.getByLabel('User', { exact: true })).toHaveCount(0);
+  await expect(dialog.getByLabel('Port', { exact: true })).toHaveCount(0);
+  await dialog.getByLabel('tssh host alias').fill('My-Existing-Alias');
+  await dialog.getByLabel('tssh executable').fill(executable);
+  await dialog.getByRole('button', { name: 'Test connection', exact: true }).click();
+  await expect(dialog.getByRole('status')).toContainText('Connection successful');
+  const unsaved = await (await page.request.get(apiUrl(app, '/api/servers'))).json();
+  expect(unsaved.servers).toHaveLength(0);
+  await dialog.getByLabel('tssh executable').fill(path.join(app.home, 'missing-tssh'));
+  await expect(dialog.getByRole('status')).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Test connection', exact: true }).click();
+  await expect(dialog.getByRole('alert')).toContainText('Cannot start tssh');
+  await dialog.getByLabel('tssh executable').fill(executable);
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  const card = page.getByRole('article').filter({ has: page.getByRole('heading', { name: 'tssh_page', exact: true }) });
+  await expect(card).toContainText('tssh · My-Existing-Alias');
+  await expect(card.getByRole('button', { name: 'Open a shell' })).toHaveCount(1);
+  await expect(card.getByRole('button', { name: 'Browse files' })).toHaveCount(1);
+  await card.getByRole('button', { name: 'Test connection', exact: true }).click();
+  await expect(card.getByRole('status')).toContainText('Connection successful');
+  await page.getByRole('button', { name: 'Toggle edit mode' }).click();
+  await card.getByRole('button', { name: 'Edit', exact: true }).click();
+  await expect(dialog.getByLabel('Connection backend')).toHaveValue('tssh');
+  await expect(dialog.getByLabel('tssh host alias')).toHaveValue('My-Existing-Alias');
+  await expect(dialog.getByLabel('tssh executable')).toHaveValue(executable);
+  await dialog.getByRole('button', { name: 'Test connection', exact: true }).click();
+  await expect(dialog.getByRole('status')).toContainText('Connection successful');
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.getByRole('button', { name: 'Toggle edit mode' }).click();
+  await page.getByRole('button', { name: 'Show as a list' }).click();
+  await expect(page.getByRole('article')).toHaveCount(0);
+  await expect(page.getByText('tssh · My-Existing-Alias', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Test connection', exact: true }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Connection successful' })).toBeVisible();
+});

@@ -5,7 +5,8 @@
 | `wordmark.svg` | The logo: **ssh** solid, **manager** outlined. Supplied, not derived. |
 | `icon.svg` | The app icon — the mark on its tile. Everything else is generated from this. |
 | `mark.svg` | The mark alone, no tile, `currentColor` for the white parts. |
-| `logo-400.png` | The icon at 400×400, for directories that ask for one (the Cline MCP Marketplace). Rendered from `icon.svg`: `qlmanage -t -s 400 -o /tmp brand/icon.svg`. |
+| `logo-400.png` | The icon at 400×400, for directories that ask for one (the Cline MCP Marketplace). |
+| `../desktop/electron/resources/icon-mac.png` | The macOS packaging icon: 1024×1024, with an 824×824 tile and 100px of transparent space on each side. |
 | `social-preview.html` | The GitHub social preview (1280×640), rendered to `docs/images/social-preview.png` and `@2x` by `npm run brand:social`. The window in it is the README's own capture of the real application (`docs/images/v4-waiting-app.png`, made by the screenshot rig), so the image follows the interface when the rig is re-run. |
 
 ## The icon
@@ -36,9 +37,15 @@ a canvas.
 ## Regenerating
 
 ```bash
-qlmanage -t -s 1024 -o /tmp brand/icon.svg          # → PNG for electron-builder
-cp /tmp/icon.svg.png desktop/electron/resources/icon.png
+npm ci --prefix ui
+npm --prefix ui exec -- playwright install chromium
+npm run brand:icons
 ```
+
+This renders `icon.svg` to the README (256×256), marketplace (400×400), and
+electron-builder (1024×1024) PNGs, preserving transparent corners. macOS uses
+the separate `icon-mac.png` with its inset tile, selected by `mac.icon` in
+`electron-builder.yml`. The general-purpose `icon.png` remains full-size.
 
 The favicon in `ui/index.html` is the same SVG inlined as a data URI: the
 browser asks for `/favicon.ico` without the control plane's token and would be

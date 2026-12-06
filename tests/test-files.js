@@ -11,8 +11,14 @@ import path from 'path';
 import { execFileSync } from 'child_process';
 // ssh2 is CommonJS: named imports do not resolve through the ESM bridge.
 import ssh2 from 'ssh2';
-const { Server, utils } = ssh2;
+const { Server } = ssh2;
 import { ControlPlane } from '../src/control-plane.js';
+import { fixtureConnection } from './fixtures/tssh-config.js';
+import { serveSFTP } from './fixtures/sftp-root.js';
+import { serveLoginShell } from './fixtures/tssh-login-shell.js';
+import { shellQuote } from '../src/shell-quote.js';
+import { fileURLToPath } from 'node:url';
+import { verifyMCPFiles } from './fixtures/tssh-mcp-files.js';
 
 let passed = 0;
 function ok(label) { console.log(`\x1b[32m✓\x1b[0m ${passed + 1}. ${label}`); passed++; }
@@ -41,91 +47,20 @@ async function until(check, timeoutMs = 5000) {
 function startSftpServer(root) {
   const keyPath = path.join(scratch, 'host_key');
   execFileSync('ssh-keygen', ['-t', 'ed25519', '-f', keyPath, '-N', '', '-q']);
-  const { STATUS_CODE, OPEN_MODE } = utils.sftp;
-
   const server = new Server({ hostKeys: [fs.readFileSync(keyPath)] }, client => {
     client.on('authentication', ctx => ctx.accept());
     client.on('ready', () => {
       client.on('session', accept => {
         const session = accept();
+        if (process.env.SSH_TEST_BACKEND === 'tssh') {
+          const bin = path.join(scratch, 'bin'); fs.mkdirSync(bin, { recursive: true });
+          const helper = fileURLToPath(new URL('./fixtures/sftp-root.js', import.meta.url));
+          fs.writeFileSync(path.join(bin, 'sftp-server'), `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(helper)} ${shellQuote(root)}\n`, { mode: 0o700 });
+          serveLoginShell(session, { cwd: scratch, env: { PATH: `${bin}:${process.env.PATH}` } });
+        }
         session.on('sftp', accept2 => {
           const sftp = accept2();
-          /** @type {Map<string, any>} */
-          const handles = new Map();
-          let counter = 0;
-          const real = p => path.join(root, path.normalize('/' + p));
-          const newHandle = value => {
-            const id = Buffer.from(`h${counter++}`);
-            handles.set(id.toString(), value);
-            return id;
-          };
-
-          sftp.on('OPENDIR', (reqid, dir) => {
-            try {
-              handles.set(`d${counter}`, { entries: fs.readdirSync(real(dir)), dir, sent: false });
-              sftp.handle(reqid, Buffer.from(`d${counter++}`));
-            } catch { sftp.status(reqid, STATUS_CODE.NO_SUCH_FILE); }
-          });
-          sftp.on('READDIR', (reqid, handle) => {
-            const state = handles.get(handle.toString());
-            if (!state || state.sent) return sftp.status(reqid, STATUS_CODE.EOF);
-            state.sent = true;
-            sftp.name(reqid, state.entries.map(name => {
-              const st = fs.lstatSync(path.join(real(state.dir), name));
-              return {
-                filename: name,
-                longname: name,
-                attrs: { mode: st.mode, size: st.size, uid: st.uid, gid: st.gid,
-                  atime: Math.floor(st.atimeMs / 1000), mtime: Math.floor(st.mtimeMs / 1000) },
-              };
-            }));
-          });
-          sftp.on('OPEN', (reqid, filename, flags) => {
-            try {
-              const mode = (flags & OPEN_MODE.WRITE) ? 'w' : 'r';
-              sftp.handle(reqid, newHandle({ fd: fs.openSync(real(filename), mode), pos: 0 }));
-            } catch { sftp.status(reqid, STATUS_CODE.NO_SUCH_FILE); }
-          });
-          sftp.on('READ', (reqid, handle, offset, length) => {
-            const state = handles.get(handle.toString());
-            const buf = Buffer.alloc(length);
-            const read = fs.readSync(state.fd, buf, 0, length, offset);
-            if (read === 0) return sftp.status(reqid, STATUS_CODE.EOF);
-            sftp.data(reqid, buf.subarray(0, read));
-          });
-          sftp.on('WRITE', (reqid, handle, offset, data) => {
-            const state = handles.get(handle.toString());
-            fs.writeSync(state.fd, data, 0, data.length, offset);
-            sftp.status(reqid, STATUS_CODE.OK);
-          });
-          sftp.on('CLOSE', (reqid, handle) => {
-            const state = handles.get(handle.toString());
-            if (state?.fd !== undefined) { try { fs.closeSync(state.fd); } catch { /* fine */ } }
-            handles.delete(handle.toString());
-            sftp.status(reqid, STATUS_CODE.OK);
-          });
-          // REALPATH is how a client learns where '.' actually is. Without it a
-          // file browser opens on a directory it cannot name.
-          sftp.on('REALPATH', (reqid, given) => {
-            const resolved = given === '.' ? '/home/demo' : path.posix.normalize(given);
-            sftp.name(reqid, [{ filename: resolved, longname: resolved, attrs: {} }]);
-          });
-          sftp.on('MKDIR', (reqid, dir) => {
-            try { fs.mkdirSync(real(dir)); sftp.status(reqid, STATUS_CODE.OK); }
-            catch { sftp.status(reqid, STATUS_CODE.FAILURE); }
-          });
-          sftp.on('RENAME', (reqid, from, to) => {
-            try { fs.renameSync(real(from), real(to)); sftp.status(reqid, STATUS_CODE.OK); }
-            catch { sftp.status(reqid, STATUS_CODE.FAILURE); }
-          });
-          sftp.on('REMOVE', (reqid, file) => {
-            try { fs.unlinkSync(real(file)); sftp.status(reqid, STATUS_CODE.OK); }
-            catch { sftp.status(reqid, STATUS_CODE.FAILURE); }
-          });
-          sftp.on('RMDIR', (reqid, dir) => {
-            try { fs.rmdirSync(real(dir)); sftp.status(reqid, STATUS_CODE.OK); }
-            catch { sftp.status(reqid, STATUS_CODE.FAILURE); }
-          });
+          serveSFTP(sftp, root);
         });
       });
     });
@@ -159,7 +94,12 @@ async function main() {
     const { url } = await plane.start();
     const base = url.split('/?')[0];
     const q = `token=${plane.token}`;
-    plane.store.setServer('box', { host: '127.0.0.1', port, user: 'x', password: 'y' });
+    plane.store.setServer('box', fixtureConnection(scratch, port, path.join(scratch, 'host_key'), { host: '127.0.0.1', port, user: 'x', password: 'y' }));
+    if (process.env.SSH_TEST_BACKEND === 'tssh') {
+      const config = plane.store.getAllDecrypted().box;
+      fs.appendFileSync(config.tsshConfigPath,
+        ' #!! ExpectCount 1\n #!! ExpectTimeout 1\n #!! ExpectPattern1 fixture-login> \n #!! ExpectSendText1 export MCP_LOGIN_USER=fixture-admin\\n\n');
+    }
 
     // --- listing ---
     const listing = await fetch(`${base}/api/files?${q}&server=box&path=/`).then(r => r.json());
@@ -323,6 +263,11 @@ async function main() {
     assert.strictEqual((await fetch(`${base}/api/local/files?path=/tmp`)).status, 401,
       'reading this machine without the token would be worse than reading the server without it');
     ok('local mkdir, rename and delete work, and all of it requires the token');
+
+    if (process.env.SSH_TEST_BACKEND === 'tssh') {
+      await verifyMCPFiles(plane, root, scratch);
+      ok('stdio MCP uploads/downloads binary and Unicode paths through tssh, preserving policy and approval gates');
+    }
 
     // --- releasing ---
     plane.sftpPool.forEach((_, name) => plane.sftpPool.get(name));

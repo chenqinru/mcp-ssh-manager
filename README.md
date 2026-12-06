@@ -93,14 +93,12 @@ A switch rewrites that tool's one `ssh-manager` entry, keeps its environment
 variables, and takes effect when the tool next starts; switching back is the
 same click.
 
-**Updates.** The application checks for a new version at launch and every six
-hours and says so where you will see it: a mark on the sidebar, *Options →
-Updates* (the running version, the one on offer, a *Check now* button, release
-notes) and, once per version, a notification. Downloading is a click, and
-installing is a second one (*Restart to update*) or happens when you quit. The
-npm engine updates with npm, on its own schedule. A change to the interface
-reaches npm users with the next npm release and application users with the next
-application release.
+**Upstream release notices.** The desktop app checks GitHub Releases at startup
+and every six hours. *Options → Updates* shows the installed version, a manual
+check, and a link to a newer upstream release. A sidebar badge and one system
+notification per version help you notice it. The app only reads release
+metadata; it never downloads or installs an upgrade. Fork maintainers can
+review the release and merge the changes they need. npm updates are separate.
 
 ## Up and running with npm
 
@@ -160,6 +158,31 @@ app already carry it).
 </details>
 
 ---
+
+## Use your existing tssh hosts
+
+Opt a server into the `tssh` backend to run commands, terminals and SFTP through your local
+[tssh](https://github.com/trzsz/trzsz-ssh), reusing its host aliases, authentication
+and jump configuration without copying credentials:
+
+```toml
+[ssh_servers.production]
+backend = "tssh"
+host = "my-tssh-alias"
+# tssh_path = "/opt/homebrew/bin/tssh"  # optional absolute executable path
+# tssh_config_path = "~/.ssh/config"    # optional tssh -F configuration
+```
+
+Only registered aliases are exposed. MCP commands and file transfers retain approval,
+policy and audit checks. The management page supports interactive terminals, SFTP files,
+health checks and group execution, using its existing human-operator permissions.
+On POSIX servers, commands and SFTP complete the normal shell login and configured
+Expect steps first, inheriting the resulting user (including an automatic `su`).
+The tssh backend does not support MCP persistent sessions, rsync/deploy or
+tunnels. POSIX login operations require the optional `node-pty` dependency.
+Trust host keys with tssh beforehand. MCP connections require existing trust and
+unattended authentication. See the [tssh guide](docs/TSSH.md) for setup and
+version compatibility.
 
 ## Then just ask
 
@@ -259,7 +282,7 @@ Drag a file across and it moves directly between your machine and the server thr
   <img src="docs/images/v4-health-app.png" alt="The Health screen: CPU, memory and disk per server, with a threshold crossed" width="900">
 </p>
 
-**Nothing is probed in the background.** Each check is an SSH handshake, and a dashboard that connects to every production box on a timer is worse than no dashboard. The button is the whole scheduling policy. Thresholds are yours to set, and crossing one is said in words rather than encoded in a colour.
+**Nothing is probed in the background.** On the Health page, you can search for and select the servers to check, or check the whole fleet. The dashboard probes up to four servers at a time and closes each SSH connection after its check. Thresholds are yours to set, and crossing one is said in words rather than encoded in a colour.
 
 ### A shell on any machine
 

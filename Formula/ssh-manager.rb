@@ -1,11 +1,11 @@
-# Homebrew formula for MCP SSH Manager.
+# Homebrew formula for the upstream MCP SSH Manager release.
 #
 # Installs the same npm package, so `brew install` and `npm install -g` give
 # identical binaries — the vault, the approval broker and the control plane are
 # all in the engine, not in a separate desktop build.
 #
-# Kept in this repository rather than a separate tap so it is updated in the same
-# commit as the release that changes it. Install with:
+# This points to the upstream npm package. For this fork's install options,
+# see README.md. Install the upstream release with:
 #
 #   brew install bvisible/mcp-ssh-manager/ssh-manager
 #

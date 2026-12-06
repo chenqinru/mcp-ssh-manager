@@ -1,12 +1,12 @@
-import { compareVersions, RELEASES_PAGE } from './desktop-install.js';
+import { compareVersions } from './desktop-install.js';
+import { RELEASES_API, RELEASES_PAGE } from './project-info.js';
 
-const UPSTREAM_API = 'https://api.github.com/repos/bvisible/mcp-ssh-manager/releases';
 const VERSION_TAG = /^v(\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)$/;
 
 /** Read release metadata only. This checker has no installer or download path. */
-export async function findUpstreamRelease(currentVersion, channel, request = globalThis.fetch) {
+export async function findRelease(currentVersion, channel, request = globalThis.fetch) {
   const preview = channel === 'preview';
-  const response = await request(`${UPSTREAM_API}${preview ? '?per_page=100' : '/latest'}`, {
+  const response = await request(`${RELEASES_API}${preview ? '?per_page=100' : '/latest'}`, {
     headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'mcp-ssh-manager' },
     signal: AbortSignal.timeout(10_000),
     redirect: 'error',

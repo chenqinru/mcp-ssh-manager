@@ -10,7 +10,7 @@ function when(iso: string | undefined): string {
   return Number.isNaN(date.getTime()) ? tr('not yet') : date.toLocaleString(document.documentElement.lang);
 }
 
-/** Shown when the desktop control plane provides upstream release notices. */
+/** Shown when the desktop control plane provides release notices. */
 export function UpdatesPanel() {
   useLocale();
   const { info, busy, error, check } = useAppUpdate();
@@ -27,7 +27,7 @@ export function UpdatesPanel() {
           {info.channel === 'preview' && <Badge variant="secondary">{tr('preview build')}</Badge>}
         </div>
         <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
-          {tr('The app checks GitHub for new upstream releases. Review the release notes to decide which changes to merge.')}
+          {tr('The app checks GitHub Releases for new versions. Download the installer for your system from the release page.')}
         </p>
       </div>
 
@@ -36,8 +36,8 @@ export function UpdatesPanel() {
           <p className="min-w-0 flex-1 text-sm font-medium">
             {checking ? tr('Checking for updates…')
               : failed ? tr('Could not check for updates.')
-              : info.version ? tr('Upstream version {{version}} is available', { version: info.version })
-              : info.checkedAt ? tr('No newer upstream release found.') : tr('Not checked yet.')}
+              : info.version ? tr('Version {{version}} is available', { version: info.version })
+              : info.checkedAt ? tr('No newer release found.') : tr('Not checked yet.')}
           </p>
           <Button size="sm" variant="outline" disabled={busy || checking} onClick={() => void check()}>
             {checking ? <Loader2 className="animate-spin" aria-hidden="true" /> : <RefreshCw aria-hidden="true" />}
@@ -54,7 +54,7 @@ export function UpdatesPanel() {
               target="_blank"
               rel="noreferrer"
             >
-              {tr('View upstream release')}
+              {tr('View release page')}
               <ExternalLink className="size-3" aria-hidden="true" />
             </a>
           )}

@@ -22,7 +22,7 @@ let passed = 0;
 function ok(label) { console.log(`\x1b[32m✓\x1b[0m ${passed + 1}. ${label}`); passed++; }
 
 const VERSION = '4.0.0-beta.3';
-const TEAM = 'BT249938WK';
+const TEAM = 'TESTTEAM42';
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'desktop-install-'));
 const sha256 = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 
@@ -195,6 +195,7 @@ function assertNothingInstalled(box, label) {
 }
 
 const mac = box => ({ platform: 'darwin', arch: 'arm64', env: box.env, applicationsDir: box.apps, tmpRoot: box.tmp, baseUrl, version: VERSION });
+const signedMac = box => ({ ...mac(box), expectedMacTeamId: TEAM });
 
 function reset() {
   tamper = {};
@@ -205,13 +206,29 @@ function reset() {
 
 // --- the tests ---------------------------------------------------------------
 
+async function testMacWithoutDeveloperIdRequiresManualInstall() {
+  reset();
+  const box = machine('mac-manual');
+  const { run, calls } = fakeRunner(box);
+  for (const arch of ['arm64', 'x64']) {
+    const options = { ...mac(box), arch, run };
+    assert.deepEqual(desktopStatus(options), { supported: true, installed: false, path: null, version: null, method: 'manual' });
+    await assert.rejects(installDesktop({ ...options, terminal: true }),
+      error => error.code === 'NEEDS_MANUAL_INSTALL' && error.message.includes(RELEASES_PAGE));
+  }
+  assert.deepEqual(requests, []);
+  assert.deepEqual(calls, []);
+  assertNothingInstalled(box, 'manual install');
+  ok('macOS without a trusted Developer ID: both architectures can be installed manually, with no download or installer run');
+}
+
 async function testMacInstallsVerifiesAndOpens() {
   reset();
   const box = machine('mac');
   const { run, calls, tempModes } = fakeRunner(box);
   /** @type {any[]} */
   const progress = [];
-  const result = await installDesktop({ ...mac(box), run, onProgress: p => progress.push(p) });
+  const result = await installDesktop({ ...signedMac(box), run, onProgress: p => progress.push(p) });
 
   const app = path.join(box.apps, 'SSH Manager.app');
   assert.deepEqual(result, { path: app, version: VERSION, downloaded: true });
@@ -256,7 +273,7 @@ async function testMacFallsBackToHomeApplications() {
   fs.chmodSync(box.apps, 0o555);
   try {
     const { run } = fakeRunner(box);
-    const result = await installDesktop({ ...mac(box), run });
+    const result = await installDesktop({ ...signedMac(box), run });
     assert.equal(result.path, path.join(box.home, 'Applications', 'SSH Manager.app'));
     assert.equal(desktopStatus({ platform: 'darwin', arch: 'arm64', env: box.env, applicationsDir: box.apps }).path, result.path);
     ok('macOS: a standard account without write access to /Applications gets ~/Applications');
@@ -270,7 +287,7 @@ async function testWrongHashInstallsNothing() {
   const box = machine('hash');
   tamper[`SSH-Manager-${VERSION}-arm64.zip`] = { sha256: sha256(Buffer.from('something else')) };
   const { run, calls } = fakeRunner(box);
-  await assert.rejects(installDesktop({ ...mac(box), run }), error => error.code === 'VERIFY' && /SHA-256 does not match/.test(error.message));
+  await assert.rejects(installDesktop({ ...signedMac(box), run }), error => error.code === 'VERIFY' && /SHA-256 does not match/.test(error.message));
   assert.deepEqual(calls, [], 'nothing may be unpacked or run once the hash is wrong');
   assertNothingInstalled(box, 'wrong hash');
   ok('a wrong SHA-256 installs nothing, runs nothing and leaves no file behind');
@@ -283,13 +300,13 @@ async function testWrongSizeInstallsNothing() {
   // Bigger than the release says: refused while it arrives, not after.
   tamper[name] = { size: artifacts[name].length - 100 };
   const { run, calls } = fakeRunner(box);
-  await assert.rejects(installDesktop({ ...mac(box), run }), error => error.code === 'VERIFY');
+  await assert.rejects(installDesktop({ ...signedMac(box), run }), error => error.code === 'VERIFY');
   assert.deepEqual(calls, []);
   assertNothingInstalled(box, 'too large');
 
   // Smaller than the release says: a truncated download.
   tamper[name] = { size: artifacts[name].length + 100 };
-  await assert.rejects(installDesktop({ ...mac(box), run }), error => error.code === 'VERIFY');
+  await assert.rejects(installDesktop({ ...signedMac(box), run }), error => error.code === 'VERIFY');
   assert.deepEqual(calls, []);
   assertNothingInstalled(box, 'truncated');
   ok('a size that differs from the manifest, larger or smaller, installs nothing');
@@ -297,9 +314,9 @@ async function testWrongSizeInstallsNothing() {
   // Without a Content-Length, only counting the bytes as they arrive can tell.
   chunked = true;
   tamper[name] = { size: artifacts[name].length - 100 };
-  await assert.rejects(installDesktop({ ...mac(box), run }), error => error.code === 'VERIFY' && /Larger than the release/.test(error.message));
+  await assert.rejects(installDesktop({ ...signedMac(box), run }), error => error.code === 'VERIFY' && /Larger than the release/.test(error.message));
   tamper[name] = { size: artifacts[name].length + 100 };
-  await assert.rejects(installDesktop({ ...mac(box), run }), error => error.code === 'VERIFY' && /Downloaded \d+ bytes/.test(error.message));
+  await assert.rejects(installDesktop({ ...signedMac(box), run }), error => error.code === 'VERIFY' && /Downloaded \d+ bytes/.test(error.message));
   assert.deepEqual(calls, []);
   assertNothingInstalled(box, 'chunked');
   ok('without a Content-Length, a download is cut off at the manifest size, and a short one refused');
@@ -310,7 +327,7 @@ async function testMissingManifestInstallsNothing() {
   const box = machine('404');
   missing.add('darwin');
   const { run, calls } = fakeRunner(box);
-  await assert.rejects(installDesktop({ ...mac(box), run }),
+  await assert.rejects(installDesktop({ ...signedMac(box), run }),
     error => error.code === 'NOT_FOUND' && /release-manifest-darwin\.json/.test(error.message) && /releases/.test(error.message));
   assert.ok(!requests.some(url => url.includes('.zip')), 'no artifact may be fetched without a manifest');
   assert.deepEqual(calls, []);
@@ -340,7 +357,7 @@ async function testOnlyReleaseVersionsReachTheUrl() {
   const box = machine('odd-version');
   const { run, calls } = fakeRunner(box);
   for (const version of ['4.0.0/../../evil', '../4.0.0', '4.0.0?x=1', '4.0.0#frag', 'latest', '', '4.0.0-beta..3']) {
-    await assert.rejects(installDesktop({ ...mac(box), version, run }),
+    await assert.rejects(installDesktop({ ...signedMac(box), version, run }),
       error => error.code === 'NOT_FOUND' && /Not a release version/.test(error.message), JSON.stringify(version));
   }
   assert.deepEqual(requests, [], 'a version that is not a release version must not reach the network');
@@ -356,7 +373,7 @@ async function testAlreadyInstalledOpensWithoutDownloading() {
   fs.writeFileSync(path.join(app, 'Contents', 'Info.plist'),
     '<plist><dict><key>CFBundleShortVersionString</key>\n<string>4.0.0-beta.1</string></dict></plist>');
   assert.deepEqual(desktopStatus({ platform: 'darwin', arch: 'arm64', env: box.env, applicationsDir: box.apps }),
-    { supported: true, installed: true, path: app, version: '4.0.0-beta.1', method: 'auto' });
+    { supported: true, installed: true, path: app, version: '4.0.0-beta.1', method: 'manual' });
 
   const { run, calls } = fakeRunner(box);
   const result = await installDesktop({ ...mac(box), run });
@@ -377,7 +394,7 @@ async function testMacWrongTeamInstallsNothing() {
   reset();
   const box = machine('team');
   const { run, calls } = fakeRunner(box, { team: 'ZZZZZZZZZZ' });
-  await assert.rejects(installDesktop({ ...mac(box), run }), error => error.code === 'VERIFY' && /ZZZZZZZZZZ/.test(error.message));
+  await assert.rejects(installDesktop({ ...signedMac(box), run }), error => error.code === 'VERIFY' && /ZZZZZZZZZZ/.test(error.message));
   assert.ok(!calls.some(call => call[0] === 'spctl'), 'no point asking Gatekeeper about a stranger\'s build');
   assertNothingInstalled(box, 'wrong team');
   ok('macOS: a valid signature from another team installs nothing');
@@ -386,13 +403,13 @@ async function testMacWrongTeamInstallsNothing() {
 async function testMacSignatureOrGatekeeperRefusalInstallsNothing() {
   reset();
   const refused = machine('spctl');
-  await assert.rejects(installDesktop({ ...mac(refused), run: fakeRunner(refused, { spctl: 3 }).run }),
+  await assert.rejects(installDesktop({ ...signedMac(refused), run: fakeRunner(refused, { spctl: 3 }).run }),
     error => error.code === 'VERIFY' && /Gatekeeper/.test(error.message));
   assertNothingInstalled(refused, 'spctl refusal');
   ok('macOS: a build Gatekeeper refuses (not notarized) installs nothing');
 
   const broken = machine('codesign');
-  await assert.rejects(installDesktop({ ...mac(broken), run: fakeRunner(broken, { codesign: 1 }).run }),
+  await assert.rejects(installDesktop({ ...signedMac(broken), run: fakeRunner(broken, { codesign: 1 }).run }),
     error => error.code === 'VERIFY' && /signature/.test(error.message));
   assertNothingInstalled(broken, 'codesign failure');
   ok('macOS: a signature that does not verify installs nothing');
@@ -470,7 +487,7 @@ async function testLinuxAppImageWithoutApt() {
 async function testHttpsOnly() {
   reset();
   const box = machine('https');
-  await assert.rejects(installDesktop({ ...mac(box), run: fakeRunner(box).run, baseUrl: 'http://example.com/download' }),
+  await assert.rejects(installDesktop({ ...signedMac(box), run: fakeRunner(box).run, baseUrl: 'http://example.com/download' }),
     error => error.code === 'DOWNLOAD' && /HTTPS only/.test(error.message));
   assertNothingInstalled(box, 'plain http');
   ok('a plain-HTTP release outside loopback is refused before anything is fetched');
@@ -514,14 +531,14 @@ async function testAppCommandInstallsAndOpens() {
   reset();
   const box = machine('cli');
   const { run, calls } = fakeRunner(box);
-  const { code, text } = await app([], { ...mac(box), run });
+  const { code, text } = await app([], { ...signedMac(box), run });
   assert.equal(code, 0, text);
   const lines = text.split('\n').map(line => line.trim()).filter(Boolean);
   assert.deepEqual(lines, [
     'SSH Manager — desktop application',
     `↓ SSH-Manager-${VERSION}-arm64.zip   1 MB  ████████████ 100%`,
     `✓ SHA-256 matches release v${VERSION}`,
-    '✓ signed and notarized by Apple (bVisible Sarl)',
+    '✓ macOS signature and Gatekeeper checks passed',
     `✓ installed in ${path.join(box.apps, 'SSH Manager.app')}`,
     '→ opening…',
     'Your agents keep using this npm engine; the app shows what they do',
@@ -531,11 +548,27 @@ async function testAppCommandInstallsAndOpens() {
   ok('`ssh-manager app`: download, SHA-256, Apple signature, installed, opened — exit 0');
 }
 
+async function testAppCommandOffersManualInstall() {
+  reset();
+  const box = machine('cli-manual');
+  const { run, calls } = fakeRunner(box);
+  const { code, text } = await app([], { ...mac(box), run }, {
+    socketLive: async () => assert.fail('a manual install does not need the approval socket'),
+  });
+  assert.equal(code, 1);
+  assert.match(text, /Download the macOS build from Releases and install it manually/);
+  assert.ok(text.includes(RELEASES_PAGE), text);
+  assert.deepEqual(requests, []);
+  assert.deepEqual(calls, []);
+  assertNothingInstalled(box, 'cli manual install');
+  ok('`ssh-manager app` on macOS without a trusted Developer ID: exit 1 and a Releases link, nothing downloaded or opened');
+}
+
 async function testAppCommandFailureAndExitCodes() {
   reset();
   const box = machine('cli-fail');
   tamper[`SSH-Manager-${VERSION}-arm64.zip`] = { sha256: sha256(Buffer.from('other')) };
-  const failed = await app([], { ...mac(box), run: fakeRunner(box).run });
+  const failed = await app([], { ...signedMac(box), run: fakeRunner(box).run });
   assert.equal(failed.code, 1);
   assert.match(failed.text, /✗ SHA-256 does not match release v4\.0\.0-beta\.3: nothing was installed/);
   assert.doesNotMatch(failed.text, /opening/);
@@ -544,7 +577,7 @@ async function testAppCommandFailureAndExitCodes() {
 
   reset();
   missing.add('darwin');
-  const absent = await app([], { ...mac(box), run: fakeRunner(box).run });
+  const absent = await app([], { ...signedMac(box), run: fakeRunner(box).run });
   assert.equal(absent.code, 1);
   assert.match(absent.text, /release-manifest-darwin\.json not found/);
   assert.match(absent.text, /Nothing was installed/);
@@ -578,16 +611,17 @@ async function testAppCommandStatusLine() {
   const opened = await app([], { ...options, run });
   assert.equal(opened.code, 0);
   assert.match(opened.text, /✓ installed in .*SSH Manager\.app \(4\.0\.0-beta\.1\)/);
-  assert.match(opened.text, /This engine is 4\.0\.0-beta\.3: the app will offer its own update/);
+  assert.match(opened.text, /This engine is 4\.0\.0-beta\.3\. Download newer desktop versions from/);
+  assert.ok(opened.text.includes(RELEASES_PAGE), opened.text);
   assert.deepEqual(calls.filter(call => call[0] === 'open').length, 1);
   assert.deepEqual(requests, [], 'an installed app is opened, not downloaded again');
-  ok('`ssh-manager app` with an older app installed: opens it and says the app offers its update');
+  ok('`ssh-manager app` with an older manually installed app: opens it and points at Releases for newer builds');
 }
 
 async function testAppCommandWithAControlPlaneRunning() {
   reset();
   const box = machine('cli-control');
-  const { text, code } = await app([], { ...mac(box), run: fakeRunner(box).run }, { socketLive: async () => true });
+  const { text, code } = await app([], { ...signedMac(box), run: fakeRunner(box).run }, { socketLive: async () => true });
   assert.equal(code, 0);
   assert.match(text, /ssh-manager control is running\. The app takes over the approval socket/);
   assert.match(text, /you can stop the browser control plane/);
@@ -617,6 +651,7 @@ async function testAppCommandWithAControlPlaneRunning() {
 }
 
 try {
+  await testMacWithoutDeveloperIdRequiresManualInstall();
   await testMacInstallsVerifiesAndOpens();
   await testMacFallsBackToHomeApplications();
   await testWrongHashInstallsNothing();
@@ -634,6 +669,7 @@ try {
   await testRunningDetection();
   testVersions();
   await testAppCommandInstallsAndOpens();
+  await testAppCommandOffersManualInstall();
   await testAppCommandFailureAndExitCodes();
   await testAppCommandStatusLine();
   await testAppCommandWithAControlPlaneRunning();

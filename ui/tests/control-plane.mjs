@@ -83,7 +83,7 @@ function fakeAppUpdates() {
     check: async () => {
       set({ status: 'checking' });
       await pause(300);
-      set({ status: 'available', version: '4.1.0', releaseUrl: 'https://github.com/bvisible/mcp-ssh-manager/releases/tag/v4.1.0', checkedAt: new Date().toISOString() });
+      set({ status: 'available', version: '4.1.0', releaseUrl: 'https://github.com/chenqinru/mcp-ssh-manager/releases/tag/v4.1.0', checkedAt: new Date().toISOString() });
     },
     subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener); },
   };

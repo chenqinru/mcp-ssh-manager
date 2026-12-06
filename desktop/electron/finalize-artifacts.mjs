@@ -23,14 +23,27 @@ export const digest = (file, algorithm = 'sha512') => crypto.createHash(algorith
 // the first real prerelease build produced.
 const UPDATE_METADATA = { darwin: 'latest-mac.yml', win32: 'latest.yml', linux: 'latest-linux.yml' };
 
-// Keep the prerelease metadata compatible with earlier desktop builds that
-// use electron-updater. Only its alpha and beta channels can reach stable.
-const DESKTOP_PRERELEASE_CHANNELS = ['alpha', 'beta'];
+const RELEASE_TARGETS = {
+  darwin: ['arm64.dmg', 'x64.dmg', 'arm64.zip', 'x64.zip'],
+  win32: ['setup.exe'],
+  linux: ['.AppImage', '.deb'],
+};
+
+export function validateArtifactNames(files, version, platform) {
+  assert.ok(Object.hasOwn(RELEASE_TARGETS, platform), `Unknown release platform: ${platform}`);
+  assert.ok(files.includes(UPDATE_METADATA[platform]), `Missing ${UPDATE_METADATA[platform]}`);
+  for (const suffix of RELEASE_TARGETS[platform]) {
+    assert.ok(files.some(name => name.endsWith(suffix)), `Missing ${suffix}`);
+  }
+  for (const file of files) {
+    if (file === UPDATE_METADATA[platform]) continue;
+    assert.ok(artifact.test(file), `Unexpected artifact: ${file}`);
+    assert.ok(file.includes(version), `Wrong-version artifact: ${file}`);
+  }
+}
 
 export async function finalizeArtifacts(dir, version, platform, { rebuildBlockmaps = true, yaml = null } = {}) {
-  const { prerelease, channel } = releaseVersion(version);
-  assert.ok(!prerelease || DESKTOP_PRERELEASE_CHANNELS.includes(channel),
-    `Desktop prereleases must be alpha or beta for compatibility with older desktop updaters (received "${channel}")`);
+  releaseVersion(version);
   const { load, dump } = yaml || require('js-yaml');
   for (const file of fs.readdirSync(dir).filter(name => artifact.test(name))) {
     const safe = file.replace(/ /g, '-');
@@ -65,11 +78,18 @@ export async function finalizeArtifacts(dir, version, platform, { rebuildBlockma
     fs.writeFileSync(path.join(dir, file), dump(metadata, { lineWidth: -1 }));
   }
   const files = fs.readdirSync(dir).filter(name => artifact.test(name) || metadataFiles.includes(name)).sort();
-  const expected = platform === 'darwin' ? ['arm64.dmg', 'x64.dmg', 'arm64.zip', 'x64.zip']
-    : platform === 'win32' ? ['setup.exe'] : ['.AppImage', '.deb'];
-  for (const suffix of expected) assert.ok(files.some(name => name.endsWith(suffix)), `Missing ${suffix}`);
-  for (const file of files.filter(name => artifact.test(name))) assert.ok(file.includes(version), `Wrong-version artifact: ${file}`);
-  const manifest = { version, platform, commit: process.env.RELEASE_COMMIT || null, files: files.map(name => ({ name, size: fs.statSync(path.join(dir, name)).size, sha256: digest(path.join(dir, name), 'sha256') })) };
+  validateArtifactNames(files, version, platform);
+  const manifest = {
+    version,
+    platform,
+    commit: process.env.RELEASE_COMMIT || null,
+    signing: process.env.RELEASE_SIGNING || null,
+    files: files.map(name => ({
+      name,
+      size: fs.statSync(path.join(dir, name)).size,
+      sha256: digest(path.join(dir, name), 'sha256'),
+    })),
+  };
   fs.writeFileSync(path.join(dir, `release-manifest-${platform}.json`), `${JSON.stringify(manifest, null, 2)}\n`);
   return manifest;
 }

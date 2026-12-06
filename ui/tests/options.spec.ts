@@ -5,7 +5,7 @@ import AxeBuilder from '@axe-core/playwright';
 import fs from 'node:fs';
 import { test, expect } from './fixtures';
 
-const REPOSITORY = 'https://github.com/bvisible/mcp-ssh-manager';
+const REPOSITORY = 'https://github.com/chenqinru/mcp-ssh-manager';
 const { version } = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
 const SETTINGS = ['Appearance', 'Vault', 'AI tools', 'Alerts', 'Groups', 'Tunnels', 'Known hosts'];
 
@@ -30,7 +30,7 @@ test('About says which version this is and where to go for help', async ({ page,
   const links: [RegExp, string][] = [
     [/^Documentation/, `${REPOSITORY}#readme`],
     [/^Release notes/, `${REPOSITORY}/releases/tag/v${version}`],
-    [/^Ask a question/, `${REPOSITORY}/discussions`],
+    [/^Get help or share an idea/, `${REPOSITORY}/issues/new/choose`],
     [/^Report a problem/, `${REPOSITORY}/issues/new?template=bug_report.yml&version=${version}`],
     [/^Report a security flaw/, `${REPOSITORY}/security/advisories/new`],
     [/^Source code/, REPOSITORY],

@@ -17,23 +17,13 @@
   and watch over their shoulder while they do it.
 </p>
 
-<div align="center">
+**About this fork.** Based on [bvisible/mcp-ssh-manager](https://github.com/bvisible/mcp-ssh-manager)
+v4.4.7, this fork adds [tssh support](docs/TSSH.md), selected-server health
+checks and bulk imports with configurable permissions. The original project
+and this fork are distributed under the [MIT license](LICENSE).
 
-[![npm version](https://img.shields.io/npm/v/mcp-ssh-manager.svg?style=flat-square&logo=npm&color=c04500)](https://www.npmjs.com/package/mcp-ssh-manager)
-[![Downloads](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fbvisible%2Fmcp-ssh-manager%2Fstats%2Fdownloads.json&style=flat-square)](docs/DOWNLOAD-STATS.md)
-[![npm downloads](https://img.shields.io/npm/dm/mcp-ssh-manager.svg?style=flat-square&logo=npm&color=c04500)](https://www.npmjs.com/package/mcp-ssh-manager)
-[![Desktop app downloads](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fbvisible%2Fmcp-ssh-manager%2Fstats%2Fdesktop.json&style=flat-square)](https://github.com/bvisible/mcp-ssh-manager/releases/latest)
-[![GitHub stars](https://img.shields.io/github/stars/bvisible/mcp-ssh-manager?style=flat-square&color=c04500)](https://github.com/bvisible/mcp-ssh-manager/stargazers)
-[![MCP Toplist](https://mcptoplist.com/badge/io.github.bvisible%2Fmcp-ssh-manager.svg)](https://mcptoplist.com/server/io.github.bvisible%2Fmcp-ssh-manager)
-[![Version](https://img.shields.io/badge/release-4.4.7-c04500?style=flat-square)](https://github.com/bvisible/mcp-ssh-manager/releases/tag/v4.4.7)
-[![Claude Code](https://img.shields.io/badge/Claude_Code-Compatible-5A67D8?style=flat-square&logo=anthropic)](https://claude.ai/code)
-[![OpenAI Codex](https://img.shields.io/badge/OpenAI_Codex-Compatible-00A67E?style=flat-square&logo=openai)](https://openai.com/codex)
-[![MCP](https://img.shields.io/badge/MCP-Server-orange?style=flat-square)](https://modelcontextprotocol.io)
-[![OpenSSF Scorecard](https://img.shields.io/ossf-scorecard/github.com/bvisible/mcp-ssh-manager?style=flat-square&label=OpenSSF)](https://scorecard.dev/viewer/?uri=github.com/bvisible/mcp-ssh-manager)
-[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/15950/badge)](https://www.bestpractices.dev/projects/15950)
-[![License](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
-
-</div>
+[Download SSH Manager](https://github.com/chenqinru/mcp-ssh-manager/releases) ·
+[Report an issue](https://github.com/chenqinru/mcp-ssh-manager/issues)
 
 <p align="center">
   <picture>
@@ -58,31 +48,23 @@ An MCP SSH server is the most dangerous tool you can hand an agent: a shell on m
 
 ## Choose your workspace
 
-**Desktop application (`4.4.7`):** one installation with its own runtime,
-terminal, file browser and server settings. No separate Node.js or npm
-installation. [Download it](https://github.com/bvisible/mcp-ssh-manager/releases/tag/v4.4.7):
+**Desktop application.** Get the installer for your system from
+[GitHub Releases](https://github.com/chenqinru/mcp-ssh-manager/releases).
 
-| Platform | File | Signature |
+| Platform | Files | Installation |
 |---|---|---|
-| macOS, Apple silicon / Intel | `…-arm64.dmg` / `…-x64.dmg` | **Signed and notarized by Apple** — opens normally |
-| Windows x64 / arm64 | `…-setup.exe` | **Not code-signed yet.** Windows shows *"Windows protected your PC"*: *More info → Run anyway*. Check the file against the SHA-256 in `release-manifest-win32.json` on the release (`ssh-manager app` does it for you). Signing comes in a later release. |
-| Linux x64 | `.deb`, `.AppImage` | Unsigned, as Linux packages usually are |
+| macOS, Apple silicon / Intel | `…-arm64.dmg` / `…-x64.dmg` | Install manually. Builds without a Developer ID use an ad hoc signature and are not notarized. macOS may require approval in Privacy & Security. |
+| Windows x64 / arm64 | `…-setup.exe` | Run Setup. Windows may show a SmartScreen prompt for an unsigned build. |
+| Linux x64 | `.deb`, `.AppImage` | Install the Debian package or run the AppImage. |
 
-**Already using npm / the CLI?** `npm update -g mcp-ssh-manager` brings 4.4.7,
-and the V4 engine runs without an interface, from your existing `.env`, TOML or
-process variables — no automatic import, no forced wizard, no approval prompt
-unless you enable one per server. The one behaviour that tightens is **SSH
-host-key verification**; read that section of the
-[upgrade and rollback guide](docs/MIGRATION.md) before upgrading. To stay on 3.8
-for now, pin it: `npm install -g mcp-ssh-manager@3`.
+Each release contains a SHA-256 manifest for each platform. Compare the file
+you downloaded against its manifest before installing.
 
-**From the engine to the application in one step.** With a V4 engine installed,
-`ssh-manager app` downloads the desktop application of the engine's own version,
-checks it against the release (size and SHA-256 from the release manifest, and
-on macOS Apple's signature and notarization), installs it and opens it — or just
-opens it when it is already there. The browser interface of `ssh-manager control`
-offers the same as one button. Your agents keep using the npm engine; the
-application is the window on top of it. Nothing is downloaded unless you ask.
+With the fork's CLI installed, `ssh-manager app` opens the desktop application
+if it is already there. A fresh macOS installation uses the Releases page.
+On Windows and Linux, the CLI can download and verify the build matching the
+engine's version. The browser interface of `ssh-manager control` offers the
+corresponding action for your system.
 
 **Without npm at all.** The application carries the engine too, and your AI
 tools can start that one: *Options → AI tools* lists Claude Code, Claude Desktop
@@ -93,26 +75,32 @@ A switch rewrites that tool's one `ssh-manager` entry, keeps its environment
 variables, and takes effect when the tool next starts; switching back is the
 same click.
 
-**Upstream release notices.** The desktop app checks GitHub Releases at startup
-and every six hours. *Options → Updates* shows the installed version, a manual
-check, and a link to a newer upstream release. A sidebar badge and one system
-notification per version help you notice it. The app only reads release
-metadata; it never downloads or installs an upgrade. Fork maintainers can
-review the release and merge the changes they need. npm updates are separate.
+**Update notices.** The desktop app checks this fork's public GitHub Releases at
+startup and every six hours. *Options → Updates* shows the installed version,
+a manual check, and a link to download a newer release. Updating is a manual
+installation on all platforms.
 
-## Up and running with npm
+## Up and running with the source checkout
+
+The desktop download includes the engine. To install this fork's CLI from source,
+build with Node.js 24 and link the commands locally:
 
 ```bash
-npm install -g mcp-ssh-manager     # or: brew tap bvisible/mcp-ssh-manager https://github.com/bvisible/mcp-ssh-manager && brew install ssh-manager
+git clone https://github.com/chenqinru/mcp-ssh-manager.git
+cd mcp-ssh-manager
+npm ci
+npm run build:ui
+npm link
 
-ssh-manager server add             # guided: host, user, key or password
+ssh-manager server add
 claude mcp add ssh-manager mcp-ssh-manager
 ```
 
-That's it. Restart Claude Code and ask it something.
+The npm package `mcp-ssh-manager` and the Homebrew tap are maintained by the
+upstream project. Use the source checkout or the desktop download for this fork.
 
 <details>
-<summary>Using Codex, a source checkout, or a project-scoped install?</summary>
+<summary>Using Codex or a project-scoped install?</summary>
 
 <br>
 
@@ -137,19 +125,6 @@ group = "production"
 ```
 
 Everything below works identically from Codex — same 37 tools, same config fields.
-
-**From source:**
-
-```bash
-git clone https://github.com/bvisible/mcp-ssh-manager.git
-cd mcp-ssh-manager && npm install
-cd cli && ./install.sh
-claude mcp add ssh-manager node /absolute/path/to/mcp-ssh-manager/src/index.js
-```
-
-The MCP engine needs no build. To use the interface (`ssh-manager control`) from a
-checkout, build it once: `npm run build:ui` (the published package and the desktop
-app already carry it).
 
 **Scopes** — `--scope project` writes an `.mcp.json` your team can commit; `--scope user` enables it everywhere for you.
 
@@ -364,7 +339,7 @@ The agent is told why and which tool to use instead (`ssh_execute`, `ssh_upload`
 
 ### The unglamorous parts, which are the ones that bite
 
-- **Your sudo password never reaches the remote command line.** It travels on the SSH channel's stdin, so it isn't visible in `ps`, in `/proc/<pid>/cmdline`, or in an `auditd` trail — unlike the `echo "$pass" | sudo -S` pattern common in this category ([#34](https://github.com/bvisible/mcp-ssh-manager/issues/34)).
+- **Your sudo password never reaches the remote command line.** It travels on the SSH channel's stdin, so it isn't visible in `ps`, in `/proc/<pid>/cmdline`, or in an `auditd` trail — unlike the `echo "$pass" | sudo -S` pattern common in this category ([upstream issue #34](https://github.com/bvisible/mcp-ssh-manager/issues/34)).
 - **Every shell argument is quoted** through one central helper, with a test that drives **340 builder × argument × payload combinations** through a real shell to prove none of them execute.
 - **Read-only SQL is enforced, not suggested.** `ssh_db_query` refuses anything that isn't a `SELECT`, runs it inside a read-only transaction, and never lets the `psql` or `mysql` client read it as a script, where their own commands (`\!`) would reach a shell. A MySQL query is therefore one line, without backslashes.
 - **Vulnerabilities are published, not buried.** [SECURITY.md](SECURITY.md) has the reporting process and every advisory already fixed — including the six in v3.8.6, among them a command injection on the machine running the server, triggered by any SSH server it connects to.
@@ -378,17 +353,17 @@ The agent is told why and which tool to use instead (`ssh_execute`, `ssh_upload`
 Yes, if you decide how far it can go. Per server you can make it read-only, allow only commands that match a pattern, or hold every request (or only the destructive ones) until you approve it in the control plane; credentials can live in an encrypted vault instead of a clear-text `.env`; and every command and decision is logged. See [Safe by default](#safe-by-default).
 
 **How do I use Claude Code or Codex with SSH?**
-`npm install -g mcp-ssh-manager`, add a server with `ssh-manager server add`, then `claude mcp add ssh-manager mcp-ssh-manager`. Codex is [set up here](#up-and-running-with-npm). Then ask in plain words: *"why is production slow?"*, *"tail the nginx error log on staging"*.
+Use the embedded desktop engine or [install from source](#up-and-running-with-the-source-checkout). Then add a server with `ssh-manager server add` and connect your MCP client. Then ask in plain words: *"why is production slow?"*, *"tail the nginx error log on staging"*.
 
 **Does it work with Cursor, Windsurf, Cline or another MCP client?**
 It is a standard stdio MCP server, so any MCP client can run it. Claude Code, Claude Desktop and Codex are the clients documented and tested here. For another one, add what it expects, for example:
 
 ```json
-{ "mcpServers": { "ssh-manager": { "command": "npx", "args": ["-y", "mcp-ssh-manager"] } } }
+{ "mcpServers": { "ssh-manager": { "command": "mcp-ssh-manager", "args": [] } } }
 ```
 
 **Do I need Node.js?**
-With npm, yes (Node 18 or later). The desktop application carries its own runtime and engine: install it and connect your AI tools from *Options → AI tools*, with no Node and no npm.
+Building the desktop app and interface from source uses Node.js 24. The engine runs on Node.js 18 or later. The desktop application carries its own runtime and engine: install it and connect your AI tools from *Options → AI tools*, with no Node and no npm.
 
 **How is this different from other SSH MCP servers?**
 Most hand the agent a shell. This one lets you choose per server how far it goes, can hold requests until you approve them, keeps an audit trail, and has a desktop app and a browser interface to see it all. It also runs without any of that, as a plain engine configured from a `.env` or a TOML file, if that is what you want.
@@ -397,7 +372,7 @@ Most hand the agent a shell. This one lets you choose per server how far it goes
 Key files stay where they are. Saved passwords and passphrases can go into the encrypted vault (AES-256-GCM, with the key in your operating system's keychain) rather than a `.env`.
 
 **Is it free?**
-Yes, it is MIT-licensed. The source is here, the package is on [npm](https://www.npmjs.com/package/mcp-ssh-manager) and the desktop apps are on the [releases page](https://github.com/bvisible/mcp-ssh-manager/releases).
+Yes. This fork is MIT-licensed, and its desktop apps are on the [Releases page](https://github.com/chenqinru/mcp-ssh-manager/releases).
 
 ---
 
@@ -693,7 +668,7 @@ And prefer `tail -n 100 huge.log` over `cat huge.log` — the same advice you'd 
 
 **Permission denied** — check `chmod 600 ~/.ssh/your_key`, then the username, then what that user is allowed to do on the host.
 
-Still stuck? [Open an issue](https://github.com/bvisible/mcp-ssh-manager/issues) — include the server's `PLATFORM` and what `ssh-manager server test` said.
+Still stuck? [Open an issue](https://github.com/chenqinru/mcp-ssh-manager/issues) — include the server's `PLATFORM` and what `ssh-manager server test` said.
 
 **Known limitations, honestly:**
 
@@ -709,7 +684,7 @@ Still stuck? [Open an issue](https://github.com/bvisible/mcp-ssh-manager/issues)
 <br>
 
 ```bash
-git clone https://github.com/bvisible/mcp-ssh-manager.git
+git clone https://github.com/chenqinru/mcp-ssh-manager.git
 cd mcp-ssh-manager && npm ci
 ./scripts/setup-hooks.sh      # pre-commit checks, including secret detection
 
@@ -743,7 +718,7 @@ The hero animation ships twice, light and dark, swapped by `<picture>` on `prefe
 
 ---
 
-## What's new
+## Upstream release history
 
 **[4.4.7](https://github.com/bvisible/mcp-ssh-manager/releases/tag/v4.4.7) — a security fix: `ssh_deploy` ignored the transfer root.** On a server with a `TRANSFER_ROOT`, a deploy could send any file of your machine to that server ([GHSA-w6p4-h278-pj6q](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-w6p4-h278-pj6q), high). It now refuses a file outside the root, as an upload does. Servers without a `TRANSFER_ROOT` are unaffected. Reported by @nicholaswilliamsons09. Also in this version: Options gains an About tab and reads in a calmer order, and the desktop application now quits when the system asks it to.
 
@@ -805,7 +780,7 @@ Quoting now lives in one module so "did this builder quote its inputs?" has a si
 
 <div align="center">
 
-**[Documentation](docs/)** · **[Changelog](CHANGELOG.md)** · **[Security policy](SECURITY.md)** · **[Roadmap](ROADMAP-V4.md)** · **[Issues](https://github.com/bvisible/mcp-ssh-manager/issues)**
+**[Documentation](docs/)** · **[Changelog](CHANGELOG.md)** · **[Security policy](SECURITY.md)** · **[Roadmap](ROADMAP-V4.md)** · **[Issues](https://github.com/chenqinru/mcp-ssh-manager/issues)**
 
 <br>
 
@@ -816,17 +791,7 @@ MIT licensed — see [LICENSE](LICENSE).
 
 Made with ❤️ for the Claude Code community
 
-<br><br>
-
-<a href="https://glama.ai/mcp/servers/@bvisible/mcp-ssh-manager">
-  <img width="380" height="200" src="https://glama.ai/mcp/servers/@bvisible/mcp-ssh-manager/badge" alt="SSH Manager MCP server" />
-</a>
-
 </div>
-
-## Also from us
-
-**[Relais](https://github.com/bvisible/relais)**: several Claude accounts on one Mac, one workspace. Switch Claude Desktop and Claude Code between your work and personal accounts in one click, keep every conversation, and see each account's limits. Free and open source, for macOS.
 
 ## Validation before a release
 

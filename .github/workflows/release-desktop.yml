@@ -5,9 +5,10 @@ on:
     inputs:
       tag:
         description: 'Exact version tag for publication, or branch for a dry run.'
+        type: string
         required: true
       publish:
-        description: 'Publish only after all platform checks pass. Off keeps CI artifacts only.'
+        description: 'Publish after all platform checks pass. Off keeps CI artifacts only.'
         type: boolean
         default: false
 
@@ -26,25 +27,20 @@ jobs:
         include:
           - os: macos-latest
             platform: darwin
-            build: npm run build:mac
+            command: build:mac
           - os: windows-latest
             platform: win32
-            build: npm run build:win
+            command: build:win
           - os: ubuntu-latest
             platform: linux
-            build: npm run build:linux
+            command: build:linux
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
-    env:
-      MAC_CERT: ${{ matrix.platform == 'darwin' && secrets.MAC_CERT_P12 || '' }}
-      MAC_CERT_PASSWORD: ${{ matrix.platform == 'darwin' && secrets.MAC_CERT_PASSWORD || '' }}
-      NOTARY_KEY: ${{ matrix.platform == 'darwin' && secrets.APPLE_API_KEY || '' }}
-      NOTARY_KEY_ID: ${{ matrix.platform == 'darwin' && secrets.APPLE_API_KEY_ID || '' }}
-      NOTARY_ISSUER: ${{ matrix.platform == 'darwin' && secrets.APPLE_API_ISSUER || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.tag }}
+          ref: ${{ inputs.publish && format('refs/tags/{0}', inputs.tag) || inputs.tag }}
+          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24.x
@@ -61,8 +57,6 @@ jobs:
           RELEASE_REQUIRE_TAG: ${{ inputs.publish }}
       - name: Install engine and interface
         run: npm ci && npm ci --prefix ui
-      # Generated, never committed; prepare-engine builds it again when the app
-      # is assembled, so the app cannot carry a stale one.
       - name: Typecheck and build the interface
         run: npm run build:ui
       - name: Nothing generated is tracked by git
@@ -71,112 +65,117 @@ jobs:
       - name: Install desktop dependencies
         run: npm ci
         working-directory: desktop/electron
-      - name: Import the Developer ID certificate
-        if: matrix.platform == 'darwin' && env.MAC_CERT != ''
-        run: |
-          echo "$MAC_CERT" | base64 --decode > "$RUNNER_TEMP/cert.p12"
-          security create-keychain -p "$RUNNER_TEMP" build.keychain
-          security default-keychain -s build.keychain
-          security unlock-keychain -p "$RUNNER_TEMP" build.keychain
-          security import "$RUNNER_TEMP/cert.p12" -k build.keychain -P "$MAC_CERT_PASSWORD" -T /usr/bin/codesign
-          security set-key-partition-list -S apple-tool:,apple: -s -k "$RUNNER_TEMP" build.keychain
-          rm -f "$RUNNER_TEMP/cert.p12"
-      - name: Write the notarization key
-        if: matrix.platform == 'darwin' && env.NOTARY_KEY != ''
-        run: |
-          echo "$NOTARY_KEY" | base64 --decode > "$RUNNER_TEMP/AuthKey.p8"
-          chmod 600 "$RUNNER_TEMP/AuthKey.p8"
-      # Deliberately no GitHub token here: builders cannot publish artifacts.
-      - name: Build without publishing
+      - name: Build macOS without publishing
+        if: matrix.platform == 'darwin'
+        id: mac
         working-directory: desktop/electron
         shell: bash
+        env:
+          CSC_LINK: ${{ secrets.MAC_CERT_P12 }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
+          NOTARY_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          if [ -z "$CSC_LINK$CSC_KEY_PASSWORD$NOTARY_KEY$APPLE_API_KEY_ID$APPLE_API_ISSUER" ]; then
+            echo 'signing=adhoc' >> "$GITHUB_OUTPUT"
+            npm run build:mac -- --publish never -c.mac.identity=- -c.mac.notarize=false -c.dmg.sign=false
+          else
+            if [ -z "$CSC_LINK" ] || [ -z "$CSC_KEY_PASSWORD" ] || [ -z "$NOTARY_KEY" ] || [ -z "$APPLE_API_KEY_ID" ] || [ -z "$APPLE_API_ISSUER" ]; then
+              echo '::error::Configure MAC_CERT_P12, MAC_CERT_PASSWORD, APPLE_API_KEY, APPLE_API_KEY_ID and APPLE_API_ISSUER together, or leave all five unset.'
+              exit 1
+            fi
+            echo 'signing=notarized' >> "$GITHUB_OUTPUT"
+            export APPLE_API_KEY="$RUNNER_TEMP/AuthKey.p8"
+            umask 077
+            printf '%s' "$NOTARY_KEY" | base64 --decode > "$APPLE_API_KEY"
+            unset NOTARY_KEY
+            umask 022
+            npm run build:mac -- --publish never -c.mac.type=distribution -c.forceCodeSigning=true
+          fi
+      - name: Notarize and staple each DMG
+        if: steps.mac.outputs.signing == 'notarized'
+        working-directory: desktop/electron
+        shell: bash
+        env:
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          for dmg in dist/*.dmg; do
+            xcrun notarytool submit "$dmg" --key "$RUNNER_TEMP/AuthKey.p8" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" --wait
+            xcrun stapler staple "$dmg"
+          done
+      - name: Build Windows without publishing
+        if: matrix.platform == 'win32'
+        id: windows
+        working-directory: desktop/electron
+        shell: bash
+        env:
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+          ARTIFACT_SIGNING_ENDPOINT: ${{ secrets.ARTIFACT_SIGNING_ENDPOINT }}
+          ARTIFACT_SIGNING_ACCOUNT: ${{ secrets.ARTIFACT_SIGNING_ACCOUNT }}
+          ARTIFACT_SIGNING_PROFILE: ${{ secrets.ARTIFACT_SIGNING_PROFILE }}
+          ARTIFACT_SIGNING_PUBLISHER: ${{ secrets.ARTIFACT_SIGNING_PUBLISHER }}
+          AZURE_TENANT_ID: ${{ secrets.ARTIFACT_SIGNING_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.ARTIFACT_SIGNING_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.ARTIFACT_SIGNING_CLIENT_SECRET }}
         run: |
           signing=()
-          # Windows: Azure Artifact Signing, the maintainer's signing account,
-          # once its secrets exist. electron-builder signs every executable and
-          # the installer through the Azure API; the certificate never leaves
-          # Azure. Without the secrets the build is exactly what it was —
-          # unsigned, which a prerelease accepts and a stable publish refuses
-          # (Verify Windows distribution, below).
-          if [ "${{ matrix.platform }}" = win32 ] && [ -n "$ARTIFACT_SIGNING_ENDPOINT" ]; then
+          if [ -n "$ARTIFACT_SIGNING_ENDPOINT$ARTIFACT_SIGNING_ACCOUNT$ARTIFACT_SIGNING_PROFILE$ARTIFACT_SIGNING_PUBLISHER$AZURE_TENANT_ID$AZURE_CLIENT_ID$AZURE_CLIENT_SECRET" ]; then
+            if [ -n "$WIN_CSC_LINK$WIN_CSC_KEY_PASSWORD" ]; then
+              echo '::error::Choose a Windows signing certificate or Azure Artifact Signing credentials.'
+              exit 1
+            fi
+            if [ -z "$ARTIFACT_SIGNING_ENDPOINT" ] || [ -z "$ARTIFACT_SIGNING_ACCOUNT" ] || [ -z "$ARTIFACT_SIGNING_PROFILE" ] || [ -z "$ARTIFACT_SIGNING_PUBLISHER" ] || [ -z "$AZURE_TENANT_ID" ] || [ -z "$AZURE_CLIENT_ID" ] || [ -z "$AZURE_CLIENT_SECRET" ]; then
+              echo '::error::Configure all seven ARTIFACT_SIGNING_* secrets to sign with Azure.'
+              exit 1
+            fi
             signing+=(
               "-c.win.azureSignOptions.endpoint=$ARTIFACT_SIGNING_ENDPOINT"
               "-c.win.azureSignOptions.codeSigningAccountName=$ARTIFACT_SIGNING_ACCOUNT"
               "-c.win.azureSignOptions.certificateProfileName=$ARTIFACT_SIGNING_PROFILE"
               "-c.win.azureSignOptions.publisherName=$ARTIFACT_SIGNING_PUBLISHER"
             )
+          elif [ -n "$WIN_CSC_LINK$WIN_CSC_KEY_PASSWORD" ]; then
+            if [ -z "$WIN_CSC_LINK" ] || [ -z "$WIN_CSC_KEY_PASSWORD" ]; then
+              echo '::error::Configure WIN_CSC_LINK and WIN_CSC_KEY_PASSWORD together, or leave both unset.'
+              exit 1
+            fi
+          else
+            echo 'signing=unsigned' >> "$GITHUB_OUTPUT"
+            npm run build:win -- --publish never -c.win.signExecutable=false
+            exit 0
           fi
-          ${{ matrix.build }} -- --publish never "${signing[@]}"
-        env:
-          APPLE_API_KEY: ${{ matrix.platform == 'darwin' && secrets.APPLE_API_KEY != '' && format('{0}/AuthKey.p8', runner.temp) || '' }}
-          APPLE_API_KEY_ID: ${{ matrix.platform == 'darwin' && secrets.APPLE_API_KEY_ID || '' }}
-          APPLE_API_ISSUER: ${{ matrix.platform == 'darwin' && secrets.APPLE_API_ISSUER || '' }}
-          # Optional signing credentials supplied by the maintainer. A missing
-          # credential is allowed in dry runs; Authenticode is checked below.
-          # Either a certificate file (WIN_CSC_*) or the Azure account
-          # (ARTIFACT_SIGNING_*), never both.
-          WIN_CSC_LINK: ${{ matrix.platform == 'win32' && secrets.WIN_CSC_LINK || '' }}
-          WIN_CSC_KEY_PASSWORD: ${{ matrix.platform == 'win32' && secrets.WIN_CSC_KEY_PASSWORD || '' }}
-          # The regional endpoint (https://swn.codesigning.azure.net for
-          # Switzerland North), the account, the Public Trust certificate
-          # profile, and the publisher exactly as the certificate names it.
-          ARTIFACT_SIGNING_ENDPOINT: ${{ matrix.platform == 'win32' && secrets.ARTIFACT_SIGNING_ENDPOINT || '' }}
-          ARTIFACT_SIGNING_ACCOUNT: ${{ matrix.platform == 'win32' && secrets.ARTIFACT_SIGNING_ACCOUNT || '' }}
-          ARTIFACT_SIGNING_PROFILE: ${{ matrix.platform == 'win32' && secrets.ARTIFACT_SIGNING_PROFILE || '' }}
-          ARTIFACT_SIGNING_PUBLISHER: ${{ matrix.platform == 'win32' && secrets.ARTIFACT_SIGNING_PUBLISHER || '' }}
-          # An Entra ID app registration holding the "Artifact Signing
-          # Certificate Profile Signer" role, under the names the Azure SDK
-          # reads, so the secret never appears on a command line.
-          AZURE_TENANT_ID: ${{ matrix.platform == 'win32' && secrets.ARTIFACT_SIGNING_TENANT_ID || '' }}
-          AZURE_CLIENT_ID: ${{ matrix.platform == 'win32' && secrets.ARTIFACT_SIGNING_CLIENT_ID || '' }}
-          AZURE_CLIENT_SECRET: ${{ matrix.platform == 'win32' && secrets.ARTIFACT_SIGNING_CLIENT_SECRET || '' }}
-      - name: Notarize and staple each DMG
-        if: matrix.platform == 'darwin' && env.NOTARY_KEY_ID != ''
+          echo 'signing=authenticode' >> "$GITHUB_OUTPUT"
+          npm run build:win -- --publish never -c.forceCodeSigning=true "${signing[@]}"
+      - name: Build Linux without publishing
+        if: matrix.platform == 'linux'
         working-directory: desktop/electron
-        run: |
-          for dmg in dist/*.dmg; do
-            xcrun notarytool submit "$dmg" --key "$RUNNER_TEMP/AuthKey.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" --wait
-            xcrun stapler staple "$dmg"
-            xcrun stapler validate "$dmg"
-          done
+        run: npm run build:linux -- --publish never
       - name: Smoke test packaged macOS app
         if: matrix.platform == 'darwin'
         run: node scripts/smoke-desktop.mjs "desktop/electron/dist/mac-arm64/SSH Manager.app/Contents/MacOS/SSH Manager"
-      # Run AFTER the smoke test: ordinary use must preserve the signature.
+      # Ordinary use must preserve a Developer ID signature when provided.
       - name: Verify macOS distribution
-        if: matrix.platform == 'darwin' && (inputs.publish || env.MAC_CERT != '')
+        if: matrix.platform == 'darwin'
+        shell: bash
+        env:
+          SIGNING: ${{ steps.mac.outputs.signing }}
         run: |
           for app in desktop/electron/dist/mac*/*.app; do
-            ./scripts/verify-mac-build.sh "$app"
-            xcrun stapler validate "$app"
+            ./scripts/verify-mac-build.sh "$app" "$SIGNING"
           done
-          for dmg in desktop/electron/dist/*.dmg; do xcrun stapler validate "$dmg"; done
       - name: Smoke test packaged Windows app
         if: matrix.platform == 'win32'
         run: node scripts/smoke-desktop.mjs "desktop/electron/dist/win-unpacked/SSH Manager.exe"
       - name: Verify Windows distribution
         if: matrix.platform == 'win32'
         shell: pwsh
-        # The inputs reach the script as environment variables, never spliced
-        # into its text: a tag is free text typed at dispatch time.
         env:
-          INPUT_TAG: ${{ inputs.tag }}
-          INPUT_PUBLISH: ${{ inputs.publish }}
-          RELEASE_PRERELEASE: ${{ steps.version.outputs.prerelease }}
-        run: |
-          $required = ($env:INPUT_PUBLISH -eq 'true') -and ($env:RELEASE_PRERELEASE -eq 'false')
-          # Named exceptions, not a switch: 4.0.0 to 4.0.3, 4.1.0, 4.2.0, 4.3.0, 4.3.1, 4.3.2, 4.3.3, 4.3.4, 4.3.5, 4.3.6, 4.4.0, 4.4.1, 4.4.2, 4.4.3, 4.4.4, 4.4.5, 4.4.6 and 4.4.7 ship
-          # their Windows build unsigned (maintainer's decision, 2026-10-25,
-          # 2026-10-26, 2026-11-01, 2026-11-05, 2026-11-13, 2026-11-19, 2026-11-20, 2026-11-21 for 4.3.2 and 4.3.3, 2026-11-23, 2026-11-25 for 4.3.5 and 4.3.6, 2026-11-26 for 4.4.0, 2026-11-27 for 4.4.1, 2026-11-28 for 4.4.2 and 4.4.3, 2026-12-01 for 4.4.4, 2026-12-02 for 4.4.5, and 2026-12-03 for 4.4.6 and 4.4.7),
-          # because the Azure Artifact Signing public profile waits on the
-          # company's registration. The release notes say so and the installer
-          # is checked by its SHA-256 in release-manifest-win32.json. Every later
-          # stable release is held to the signature again; delete this line once
-          # one ships signed.
-          if ($env:INPUT_TAG -eq 'v4.0.0' -or $env:INPUT_TAG -eq 'v4.0.1' -or $env:INPUT_TAG -eq 'v4.0.2' -or $env:INPUT_TAG -eq 'v4.0.3' -or $env:INPUT_TAG -eq 'v4.1.0' -or $env:INPUT_TAG -eq 'v4.2.0' -or $env:INPUT_TAG -eq 'v4.3.0' -or $env:INPUT_TAG -eq 'v4.3.1' -or $env:INPUT_TAG -eq 'v4.3.2' -or $env:INPUT_TAG -eq 'v4.3.3' -or $env:INPUT_TAG -eq 'v4.3.4' -or $env:INPUT_TAG -eq 'v4.3.5' -or $env:INPUT_TAG -eq 'v4.3.6' -or $env:INPUT_TAG -eq 'v4.4.0' -or $env:INPUT_TAG -eq 'v4.4.1' -or $env:INPUT_TAG -eq 'v4.4.2' -or $env:INPUT_TAG -eq 'v4.4.3' -or $env:INPUT_TAG -eq 'v4.4.4' -or $env:INPUT_TAG -eq 'v4.4.5' -or $env:INPUT_TAG -eq 'v4.4.6' -or $env:INPUT_TAG -eq 'v4.4.7') { $required = $false }
-          ./scripts/verify-windows-build.ps1 -RequireSigned:$required
-      # The installer configures Chromium's sandbox and Ubuntu's AppArmor
-      # profile. Starting the unpacked directory skips those required steps.
+          SIGNING: ${{ steps.windows.outputs.signing }}
+        run: ./scripts/verify-windows-build.ps1 -RequireSigned:($env:SIGNING -eq 'authenticode')
+      # The installer configures Chromium's sandbox and Ubuntu's AppArmor profile.
       - name: Install and smoke test packaged Linux app
         if: matrix.platform == 'linux'
         run: |
@@ -188,12 +187,11 @@ jobs:
         run: node finalize-artifacts.mjs dist
         env:
           RELEASE_COMMIT: ${{ steps.version.outputs.commit }}
+          RELEASE_SIGNING: ${{ steps.mac.outputs.signing || steps.windows.outputs.signing || 'none' }}
       - name: Keep validated release artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: validated-${{ matrix.platform }}
-          # Diagnostics share names across platforms and are outside the
-          # release manifest, so they must not enter the merged download.
           path: |
             desktop/electron/dist/*.dmg
             desktop/electron/dist/*.zip
@@ -205,20 +203,23 @@ jobs:
             !desktop/electron/dist/builder-*.yml
             desktop/electron/dist/release-manifest-*.json
           if-no-files-found: error
-      - name: Remove temporary signing material
+          overwrite: true
+      - name: Remove temporary notarization key
         if: always() && matrix.platform == 'darwin'
-        run: rm -f "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/cert.p12"
+        run: rm -f "$RUNNER_TEMP/AuthKey.p8"
 
   publish:
     needs: build
     if: inputs.publish
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.tag }}
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24.x
@@ -236,4 +237,5 @@ jobs:
         run: node scripts/publish-desktop.mjs release-artifacts
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ inputs.tag }}

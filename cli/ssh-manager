@@ -84,8 +84,7 @@ show_help() {
   ${H}AGENTS AND THE INTERFACE${N}
     control                       Watch what your agents run, and decide
                                   before it runs, in your browser
-    app                           The desktop app: installs it if needed
-                                  (checked against the release), then opens it
+    app                           The desktop app: open it or find its installer
     app --status                  Whether it is installed, in one line
 
   ${H}SETTINGS${N}
@@ -128,7 +127,7 @@ show_help() {
     Server config                 ${SSH_MANAGER_ENV:-.env}
 
   ${H}DOCUMENTATION${N}
-    https://github.com/bvisible/mcp-ssh-manager
+    https://github.com/chenqinru/mcp-ssh-manager
 
 EOF
 }

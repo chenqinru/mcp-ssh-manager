@@ -876,6 +876,16 @@ async function testDesktopInstallFailureIsReported() {
 }
 
 async function testDesktopRefusalsWithoutAnInstaller() {
+  const manual = fakeDesktop({ method: 'manual' });
+  const mac = await startPlane({ offerDesktop: true, desktop: manual.hooks });
+  const install = await call(mac.base, `/api/desktop/install?token=${mac.plane.token}`, { method: 'POST' });
+  assert.strictEqual(install.status, 400);
+  const instruction = await install.json();
+  assert.strictEqual(instruction.method, 'manual');
+  assert.strictEqual(instruction.releases, RELEASES_PAGE);
+  assert.strictEqual(manual.calls.install, 0);
+  ok('a manual desktop install links to GitHub Releases without starting an installer');
+
   const terminal = fakeDesktop({ method: 'terminal' });
   const deb = await startPlane({ offerDesktop: true, desktop: terminal.hooks });
   const refused = await call(deb.base, `/api/desktop/install?token=${deb.plane.token}`, { method: 'POST' });

@@ -3,7 +3,7 @@ import { nativeLanguage, nativeText } from './locale.mjs';
 // Electron's aggregate menu roles generate English child labels regardless of
 // the in-app language. Keep individual roles for native shortcuts and behavior,
 // and supply each visible label from the same saved preference as the UI.
-export function applicationMenuTemplate({ isMac, onOpenBrowser, onCheckUpstream, language = nativeLanguage() }) {
+export function applicationMenuTemplate({ isMac, onOpenBrowser, onCheckUpdates, language = nativeLanguage() }) {
   const text = message => nativeText(message, {}, language);
   const item = (role, label) => ({ role, label: text(label) });
   const separator = () => ({ type: 'separator' });
@@ -37,8 +37,8 @@ export function applicationMenuTemplate({ isMac, onOpenBrowser, onCheckUpstream,
       item('minimize', 'Minimize'), item('zoom', 'Zoom'),
       ...(isMac ? [separator(), item('front', 'Bring All to Front')] : [item('close', 'Close')]),
     ] },
-    { role: 'help', label: text('Help'), submenu: onCheckUpstream
-      ? [{ label: text('Check for Upstream Releases…'), click: onCheckUpstream }]
+    { role: 'help', label: text('Help'), submenu: onCheckUpdates
+      ? [{ label: text('Check for Updates…'), click: onCheckUpdates }]
       : [] },
   ];
 }

@@ -5,6 +5,19 @@ import { selectorLabel } from './languages';
 const OFFER = 'SSH Manager is also a desktop app';
 const KEEP_RUNNING = 'Keep running in the background when the window is closed';
 
+test('a manual macOS install links to GitHub Releases without an install button', async ({ page, app }) => {
+  await page.route('**/api/desktop?*', route => route.fulfill({ json: {
+    supported: true, installed: false, method: 'manual',
+    releases: 'https://github.com/chenqinru/mcp-ssh-manager/releases',
+  } }));
+  await page.goto(app.url);
+  await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(page.getByRole('link', { name: 'Download from GitHub Releases' })).toHaveAttribute(
+    'href', 'https://github.com/chenqinru/mcp-ssh-manager/releases',
+  );
+  await expect(page.getByRole('button', { name: 'Install the app' })).toHaveCount(0);
+});
+
 test('without the offer there is no banner and no endpoint', async ({ page, app }) => {
   await page.goto(app.url);
   await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).click();

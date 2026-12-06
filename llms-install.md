@@ -4,14 +4,20 @@ These steps let an AI agent (Cline or any MCP client) set up this server for its
 user. Follow them in order. Ask the user for anything you do not know; never
 guess a host, a user name or a key.
 
-## 1. Check Node.js
+## 1. Install the fork from source
 
 ```bash
 node --version
+git clone https://github.com/chenqinru/mcp-ssh-manager.git
+cd mcp-ssh-manager
+npm ci
+npm run build:ui
+npm link
 ```
 
-Version 18 or later is required. If Node is missing or older, ask the user to
-install a current LTS from https://nodejs.org before going on.
+Use Node.js 24 for the source build. If the desktop app is already installed,
+the user can configure a supported MCP client with the embedded engine under
+*Options → AI tools*.
 
 ## 2. Register the server with the MCP client
 
@@ -22,17 +28,16 @@ The server speaks MCP over stdio. Add this entry to the client's MCP settings
 {
   "mcpServers": {
     "ssh-manager": {
-      "command": "npx",
-      "args": ["-y", "mcp-ssh-manager"]
+      "command": "mcp-ssh-manager",
+      "args": []
     }
   }
 }
 ```
 
-`npx` downloads the published package on first use; nothing else needs to be
-installed. A user who prefers a global install can run
-`npm install -g mcp-ssh-manager` and use `"command": "mcp-ssh-manager"` with no
-`args` instead.
+Use the executable linked in step 1. If the client cannot find it on its PATH,
+use `node` as the command and the checkout's absolute `src/index.js` path as its
+only argument. The package named `mcp-ssh-manager` on npm is the upstream version.
 
 ## 3. Describe the user's servers
 
@@ -63,7 +68,7 @@ Rules that matter:
 - **Prefer a key.** Do not ask the user to type a password or a key passphrase
   into the conversation. If a server only accepts a password, tell the user to
   add `SSH_SERVER_<NAME>_PASSWORD=...` to the file themselves, or to run
-  `npx -y -p mcp-ssh-manager ssh-manager server add`, which asks for it in their
+  `ssh-manager server add`, which asks for it in their
   own terminal.
 - **Offer a safety mode** for servers that matter. `SSH_SERVER_<NAME>_MODE=readonly`
   refuses every tool that changes the server; `restricted` allows only commands
@@ -92,6 +97,6 @@ user; `Permission denied` usually means the key is not authorised on the server.
 
 - **Desktop application**: the same engine with an interface (approvals, live
   output, a terminal, a file browser), no Node.js needed. Downloads:
-  https://github.com/bvisible/mcp-ssh-manager/releases/latest
+  https://github.com/chenqinru/mcp-ssh-manager/releases
 - **Credentials in an encrypted vault** instead of the `.env`, and the full list of
   options (jump hosts, groups, sudo, TOML configuration): see the `README.md`.

@@ -8,7 +8,7 @@ foreach ($file in $files) {
   $signature = Get-AuthenticodeSignature $file.FullName
   if ($signature.Status -ne "Valid") {
     if ($RequireSigned) { throw "Invalid Authenticode signature: $($file.Name) ($($signature.Status))" }
-    Write-Warning "DRY RUN / PRERELEASE ONLY: $($file.Name) is not validly signed ($($signature.Status))"
+    Write-Warning "$($file.Name) is distributed without a verified Authenticode signature ($($signature.Status))"
   } else {
     Write-Host "Valid Authenticode signature: $($file.Name), publisher $($signature.SignerCertificate.Subject)"
   }

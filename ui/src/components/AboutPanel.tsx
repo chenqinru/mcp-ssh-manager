@@ -11,8 +11,9 @@ import { BookOpen, Bug, Code2, ExternalLink, MessageCircle, ScrollText, ShieldAl
 import { BrandMark } from '@/components/BrandMark';
 import { useAppUpdate } from '@/stores/appUpdate.store';
 import { tr, useLocale } from '@/lib/i18n';
+import { bugs, homepage } from '../../../package.json';
 
-const REPOSITORY = 'https://github.com/bvisible/mcp-ssh-manager';
+const REPOSITORY = homepage.split('#')[0];
 
 export function AboutPanel({ engineVersion }: { engineVersion: string }) {
   useLocale();
@@ -21,12 +22,12 @@ export function AboutPanel({ engineVersion }: { engineVersion: string }) {
   const version = useAppUpdate(s => s.info?.currentVersion) ?? engineVersion;
 
   const links = [
-    { icon: BookOpen, href: `${REPOSITORY}#readme`, title: tr('Documentation'), hint: tr('Setup, the tools your agents get, and how to limit them.') },
+    { icon: BookOpen, href: homepage, title: tr('Documentation'), hint: tr('Setup, the tools your agents get, and how to limit them.') },
     { icon: ScrollText, href: `${REPOSITORY}/releases/tag/v${version}`, title: tr('Release notes'), hint: tr('What this version changed.') },
-    { icon: MessageCircle, href: `${REPOSITORY}/discussions`, title: tr('Ask a question'), hint: tr('Setup help and ideas, in discussions everyone can read.') },
-    { icon: Bug, href: `${REPOSITORY}/issues/new?template=bug_report.yml&version=${encodeURIComponent(version)}`, title: tr('Report a problem'), hint: tr('Public, with the version filled in. Leave out passwords and keys.') },
+    { icon: MessageCircle, href: `${bugs.url}/new/choose`, title: tr('Get help or share an idea'), hint: tr('Choose a public issue template.') },
+    { icon: Bug, href: `${bugs.url}/new?template=bug_report.yml&version=${encodeURIComponent(version)}`, title: tr('Report a problem'), hint: tr('Public, with the version filled in. Leave out passwords and keys.') },
     { icon: ShieldAlert, href: `${REPOSITORY}/security/advisories/new`, title: tr('Report a security flaw'), hint: tr('In private, to the maintainers only.') },
-    { icon: Code2, href: REPOSITORY, title: tr('Source code'), hint: 'github.com/bvisible/mcp-ssh-manager' },
+    { icon: Code2, href: REPOSITORY, title: tr('Source code'), hint: REPOSITORY.replace(/^https:\/\//, '') },
   ];
 
   return (

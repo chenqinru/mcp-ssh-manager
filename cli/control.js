@@ -7,7 +7,7 @@
 import { ControlPlane } from '../src/control-plane.js';
 import { defaultSocketPath } from '../src/approval.js';
 import { ConfigLoader } from '../src/config-loader.js';
-import { desktopStatus } from '../src/desktop-install.js';
+import { desktopStatus, RELEASES_PAGE } from '../src/desktop-install.js';
 import { GREEN, YELLOW, DIM, BOLD, RESET } from './style.js';
 
 /**
@@ -65,7 +65,9 @@ Run this process while using approval; stop it with Ctrl-C.${RESET}
 
   if (offerDesktop) {
     const app = desktopStatus();
-    if (app.installed || app.supported) {
+    if (!app.installed && app.method === 'manual') {
+      console.log(`Prefer a window? Download the desktop app from ${RELEASES_PAGE}.\n`);
+    } else if (app.installed || app.supported) {
       console.log(`Prefer a window? ${BOLD}ssh-manager app${RESET} ${app.installed ? 'opens' : 'installs and opens'} the desktop app.\n`);
     }
   }

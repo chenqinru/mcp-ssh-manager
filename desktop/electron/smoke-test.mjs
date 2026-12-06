@@ -133,13 +133,13 @@ export async function runSmokeTest({ app, BrowserWindow, Menu, url, root, localS
   for (const language of nativeLanguages) {
     const help = nativeText('Help', {}, language);
     const quit = nativeText('Quit SSH Manager', {}, language);
-    const checkUpstream = nativeText('Check for Upstream Releases…', {}, language);
+    const checkUpdates = nativeText('Check for Updates…', {}, language);
     const menu = Menu.buildFromTemplate(applicationMenuTemplate({
-      isMac: process.platform === 'darwin', language, onCheckUpstream: () => {},
+      isMac: process.platform === 'darwin', language, onCheckUpdates: () => {},
     }));
     const items = menu.items.flatMap(item => [item, ...(item.submenu?.items || [])]);
     assert.ok(items.some(item => item.label === help), 'localized native help menu: ' + language);
-    assert.ok(items.some(item => item.label === checkUpstream), 'localized upstream release menu: ' + language);
+    assert.ok(items.some(item => item.label === checkUpdates), 'localized release check menu: ' + language);
     if (process.platform === 'darwin') {
       assert.ok(items.some(item => item.label === quit), 'localized native application submenu: ' + language);
     }

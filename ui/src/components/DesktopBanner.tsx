@@ -3,8 +3,9 @@
  *
  * Somebody who installed from npm has the engine, the CLI and this page, and
  * nothing here said the application existed: it was a GitHub page to find, a
- * file to pick for the right architecture, an installer to run by hand. This
- * is the one click instead. The control plane downloads the application of its
+ * file to pick for the right architecture, an installer to run by hand. Where
+ * manual installation is required, link straight to GitHub Releases. Otherwise
+ * the control plane downloads the application of its
  * own version from the release, checks its size and SHA-256 against the
  * release manifest (and, on macOS, its Apple signature), installs it, opens it
  * and hands the approval socket over, then stops. Progress arrives on the
@@ -121,7 +122,7 @@ export function DesktopBanner() {
     <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-border bg-card px-8 py-3 text-sm">
       <AppWindow className="h-5 w-5 shrink-0 text-primary" aria-hidden="true" />
       <p className="min-w-0 flex-[1_1_320px]">
-        <b>{tr("SSH Manager is also a desktop app:")}</b> {tr("menu bar, native notifications, updates itself.")}{status.installed && status.version && <span className="text-muted-foreground"> {tr('Version {{version}} is installed.', { version: status.version })}</span>}
+        <b>{tr("SSH Manager is also a desktop app:")}</b> {tr("menu bar, native notifications and update notices.")}{status.installed && status.version && <span className="text-muted-foreground"> {tr('Version {{version}} is installed.', { version: status.version })}</span>}
       </p>
 
       {busy && (
@@ -145,7 +146,13 @@ export function DesktopBanner() {
 
       {!busy && (
         <div className="ml-auto flex items-center gap-2">
-          {status.method === 'terminal' && !status.installed ? (
+          {status.method === 'manual' && !status.installed ? (
+            status.releases && (
+              <Button asChild size="sm" className="font-bold">
+                <a href={status.releases} target="_blank" rel="noreferrer">{tr('Download from GitHub Releases')}</a>
+              </Button>
+            )
+          ) : status.method === 'terminal' && !status.installed ? (
             <>
               <code className="rounded-md border border-border bg-secondary px-2.5 py-1.5 font-mono text-[13px]">ssh-manager app</code>
               <Button variant="outline" size="sm" onClick={() => void copyCommand()}>

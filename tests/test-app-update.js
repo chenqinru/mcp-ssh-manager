@@ -1,9 +1,9 @@
-// Metadata-only upstream checks and their desktop control-plane API.
+// Metadata-only release checks and their desktop control-plane API.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ControlPlane } from '../src/control-plane.js';
-import { findUpstreamRelease } from '../src/upstream-releases.js';
+import { findRelease } from '../src/upstream-releases.js';
 
 let passed = 0;
 const ok = label => { passed++; console.log(`\x1b[32m✓\x1b[0m ${passed}. ${label}`); };
@@ -21,7 +21,7 @@ function fakeUpdates(initial = {}) {
   return {
     calls, listeners, set,
     snapshot: () => state,
-    check: async () => { calls.push('check'); set({ status: 'available', version: '4.1.0', releaseUrl: 'https://github.com/bvisible/mcp-ssh-manager/releases/tag/v4.1.0', checkedAt: '2026-10-26T10:00:00.000Z' }); },
+    check: async () => { calls.push('check'); set({ status: 'available', version: '4.1.0', releaseUrl: 'https://github.com/chenqinru/mcp-ssh-manager/releases/tag/v4.1.0', checkedAt: '2026-10-26T10:00:00.000Z' }); },
     subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener); },
   };
 }
@@ -35,29 +35,34 @@ async function start(options = {}) {
 }
 
 try {
-  const endpoint = 'https://api.github.com/repos/bvisible/mcp-ssh-manager/releases';
+  const endpoint = 'https://api.github.com/repos/chenqinru/mcp-ssh-manager/releases';
   const release = (tag_name, flags) => ({ tag_name, ...flags });
   const stub = (expectedUrl, body) => async (url, options) => {
     assert.equal(url, expectedUrl);
     assert.equal(options.method ?? 'GET', 'GET');
     return Response.json(body);
   };
-  assert.deepEqual(await findUpstreamRelease('4.0.3', 'stable', stub(`${endpoint}/latest`, release('v4.1.0'))), {
-    version: '4.1.0', releaseUrl: 'https://github.com/bvisible/mcp-ssh-manager/releases/tag/v4.1.0',
+  assert.deepEqual(await findRelease('4.0.3', 'stable', stub(`${endpoint}/latest`, release('v4.1.0'))), {
+    version: '4.1.0', releaseUrl: 'https://github.com/chenqinru/mcp-ssh-manager/releases/tag/v4.1.0',
   });
-  assert.equal(await findUpstreamRelease('4.1.0+fork.1', 'stable', stub(`${endpoint}/latest`, release('v4.1.0'))), null);
+  assert.equal(await findRelease('4.1.0+fork.1', 'stable', stub(`${endpoint}/latest`, release('v4.1.0'))), null);
   const previews = [
     release('v4.2.0-beta.2', { prerelease: true }),
     release('v4.2.0-beta.10', { prerelease: true, html_url: 'https://example.invalid/installer' }),
     release('v5.0.0', { draft: true }),
     release('v4.1.0'),
   ];
-  assert.deepEqual(await findUpstreamRelease('4.2.0-beta.2', 'preview', stub(`${endpoint}?per_page=100`, previews)), {
-    version: '4.2.0-beta.10', releaseUrl: 'https://github.com/bvisible/mcp-ssh-manager/releases/tag/v4.2.0-beta.10',
+  assert.deepEqual(await findRelease('4.2.0-beta.2', 'preview', stub(`${endpoint}?per_page=100`, previews)), {
+    version: '4.2.0-beta.10', releaseUrl: 'https://github.com/chenqinru/mcp-ssh-manager/releases/tag/v4.2.0-beta.10',
   });
-  assert.equal((await findUpstreamRelease('4.2.0-beta.10', 'preview', stub(`${endpoint}?per_page=100`, [...previews, release('v4.2.0')]))).version, '4.2.0');
-  await assert.rejects(findUpstreamRelease('4.0.3', 'stable', async () => new Response('', { status: 403 })), /HTTP 403/);
-  ok('checks only upstream release metadata, compares versions, and reports request failures');
+  assert.equal((await findRelease('4.2.0-beta.10', 'preview', stub(`${endpoint}?per_page=100`, [...previews, release('v4.2.0')]))).version, '4.2.0');
+  const forkReleases = [release('v4.4.7-tssh.1', { prerelease: true }), release('v4.4.7-tssh.2', { prerelease: true })];
+  assert.deepEqual(await findRelease('4.4.7-tssh.1', 'preview', stub(`${endpoint}?per_page=100`, forkReleases)), {
+    version: '4.4.7-tssh.2', releaseUrl: 'https://github.com/chenqinru/mcp-ssh-manager/releases/tag/v4.4.7-tssh.2',
+  });
+  assert.equal(await findRelease('4.4.7-tssh.1', 'preview', stub(`${endpoint}?per_page=100`, [])), null);
+  await assert.rejects(findRelease('4.0.3', 'stable', async () => new Response('', { status: 403 })), /HTTP 403/);
+  ok('checks only fork release metadata, compares versions, and reports request failures');
 
   // ── outside the application ─────────────────────────────────────────────
   {

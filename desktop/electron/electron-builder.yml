@@ -1,4 +1,4 @@
-appId: com.bvisible.ssh-manager
+appId: io.github.chenqinru.ssh-manager
 productName: SSH Manager
 copyright: Copyright © 2026 bvisible
 
@@ -138,12 +138,12 @@ linux:
     - AppImage
     - deb
   category: Development
-  maintainer: bvisible
+  maintainer: chenqinru <chenqinru@users.noreply.github.com>
   artifactName: ${productName}-${version}-${arch}.${ext}
 
 # Keep the upstream release artifact layout for the existing release workflow.
 # Runtime release notices read GitHub metadata and do not use these installers.
 publish:
   provider: github
-  owner: bvisible
+  owner: chenqinru
   repo: mcp-ssh-manager

@@ -1,14 +1,14 @@
 #!/usr/bin/env node
-// `ssh-manager app` — install the desktop application if needed, then open it.
+// `ssh-manager app` — open the desktop application or help install it.
 //
 // The engine installs the application of its own version and proves it is the
 // release's before anything is installed (src/desktop-install.js). When the
 // application is already there it is only opened: keeping it current is the
-// application's own auto-update. Agents keep using this npm engine either way.
+// application's responsibility. Agents keep using this npm engine either way.
 //
 // Native Node rather than Bash, so it works on Windows without Git Bash.
 //
-// Exit codes: 0 opened, 1 failed (nothing installed), 2 not available here.
+// Exit codes: 0 opened, 1 failed or manual install needed, 2 not available here.
 
 import fs from 'node:fs';
 import net from 'node:net';
@@ -22,10 +22,10 @@ import { ORANGE, GREEN, RED, YELLOW, BOLD, DIM, RESET } from './style.js';
 const USAGE = `
 ${BOLD}ssh-manager app${RESET} — the desktop application
 
-  ssh-manager app            Install it if needed (checked against the release), then open it
+  ssh-manager app            Open the app or show how to install it on this platform
   ssh-manager app --status   One line: installed, and which version, or not
 
-  Exit codes: 0 opened · 1 failed, nothing installed · 2 not available on this platform
+  Exit codes: 0 opened · 1 failed or manual install needed · 2 not available on this platform
 `;
 
 /**
@@ -104,7 +104,7 @@ function progressPrinter(out, version, platform, method) {
       line(`${GREEN}✓${RESET} SHA-256 matches release v${version}`);
       if (platform === 'win32') line(`${DIM}On Windows the SHA-256 against the release is the check.${RESET}`);
     }
-    if (passed === 'apple') line(`${GREEN}✓${RESET} signed and notarized by Apple (bVisible Sarl)`);
+    if (passed === 'apple') line(`${GREEN}✓${RESET} macOS signature and Gatekeeper checks passed`);
     if (phase === 'install') {
       // apt-get writes to this terminal, so nothing may be redrawn over it.
       if (method === 'terminal') line(`${DIM}installing with apt-get…${RESET}`);
@@ -156,6 +156,11 @@ export async function runApp(argv, {
       + `    Releases: ${RELEASES_PAGE}\n\n`);
     return 2;
   }
+  if (!status.installed && status.method === 'manual') {
+    out.write(`  Download the macOS build from Releases and install it manually.\n`
+      + `    Releases: ${RELEASES_PAGE}\n\n`);
+    return 1;
+  }
 
   // Something answering on the approval socket while the application is not
   // running is a browser control plane: `ssh-manager control`.
@@ -173,7 +178,10 @@ export async function runApp(argv, {
   if (status.installed) {
     printer.line(`${GREEN}✓${RESET} installed in ${status.path}${status.version ? ` (${status.version})` : ''}`);
     if (status.version && compareVersions(status.version, version) < 0) {
-      printer.line(`${DIM}This engine is ${version}: the app will offer its own update.${RESET}`);
+      const update = status.method === 'manual'
+        ? `Download newer desktop versions from ${RELEASES_PAGE}.`
+        : 'The app will offer its own update.';
+      printer.line(`${DIM}This engine is ${version}. ${update}${RESET}`);
     }
   } else {
     if (status.method === 'terminal') printer.line(`${DIM}This installs a .deb with apt-get, which asks for your password.${RESET}`);

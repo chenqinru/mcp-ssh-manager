@@ -26,7 +26,7 @@ optional and never required for the engine to run.
 | Loader integration | **done** — vault sits above files, below the process environment |
 | **Approval broker** (`src/approval.js`) | **done** — pause an action, ask a human, deny on any failure |
 | **Control plane** (`src/control-plane.js`, `cli/control.js`) | **done** — approval queue + timeline, no dependency |
-| **Homebrew formula** (`Formula/ssh-manager.rb`) | **done** — kept current by the release workflow |
+| **Homebrew formula** (`Formula/ssh-manager.rb`) | Installs the upstream npm release |
 | **Desktop app** (`desktop/`) | **done** — native macOS window, 104 KB |
 | **Live command streaming** (`src/live-stream.js`) | **done** — watch the agent work, as it happens |
 | **Server health** | **done** — on-demand probes, never in the background |

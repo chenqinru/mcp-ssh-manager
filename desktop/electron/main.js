@@ -173,7 +173,7 @@ let trayState = '';
 /** Requests already announced, so a queue that stays full is not announced twice. */
 const announced = new Set();
 /**
- * Upstream release notice, shared by the menu bar and the control plane.
+ * Release notice, shared by the menu bar and the control plane.
  * @type {{status: 'idle'|'checking'|'available'|'error', version?: string, releaseUrl?: string, checkedAt?: string, error?: string}}
  */
 let update = { status: 'idle' };
@@ -197,12 +197,12 @@ function publishUpdate(snapshot) {
   for (const listener of updateListeners) listener(updateSnapshot());
 }
 
-async function checkUpstream() {
+async function checkRelease() {
   publishUpdate({ ...update, status: 'checking', error: undefined });
   let release;
   try {
-    const { findUpstreamRelease } = await import(pathToFileURL(path.join(engineRoot(), 'src', 'upstream-releases.js')).href);
-    release = await findUpstreamRelease(app.getVersion(), releaseChannel, (url, options) => net.fetch(url, options));
+    const { findRelease } = await import(pathToFileURL(path.join(engineRoot(), 'src', 'upstream-releases.js')).href);
+    release = await findRelease(app.getVersion(), releaseChannel, (url, options) => net.fetch(url, options));
   } catch (error) {
     const message = String(error?.message || error).split('\n')[0].slice(0, 200);
     publishUpdate({ ...update, status: 'error', checkedAt: new Date().toISOString(), error: message });
@@ -216,8 +216,8 @@ async function checkUpstream() {
 const appUpdates = {
   snapshot: updateSnapshot,
   check: async () => {
-    if (!releaseChecksEnabled) throw new Error(text('Upstream release checks are turned off in this build'));
-    checkInFlight ??= checkUpstream().finally(() => { checkInFlight = null; });
+    if (!releaseChecksEnabled) throw new Error(text('Update checks are turned off in this build'));
+    checkInFlight ??= checkRelease().finally(() => { checkInFlight = null; });
     await checkInFlight;
   },
   subscribe: listener => {
@@ -344,7 +344,7 @@ function buildMenu(url) {
     isMac: process.platform === 'darwin',
     language: menuLanguage,
     onOpenBrowser: () => void shell.openExternal(url),
-    onCheckUpstream: releaseChecksEnabled ? requestUpdateCheck : undefined,
+    onCheckUpdates: releaseChecksEnabled ? requestUpdateCheck : undefined,
   })));
 }
 
@@ -549,14 +549,14 @@ function scheduleUpdateChecks() {
  */
 function announceUpdate(version) {
   if (!plane || !Notification.isSupported()) return;
-  const marker = path.join(app.getPath('userData'), 'last-upstream-release-notice');
+  const marker = path.join(app.getPath('userData'), 'last-release-notice');
   try {
     if (fs.readFileSync(marker, 'utf8').trim() === version) return;
   } catch { /* nothing recorded yet */ }
   try { fs.writeFileSync(marker, `${version}\n`); } catch { /* it will say it again next time; harmless */ }
   const notification = new Notification({
-    title: text('Upstream SSH Manager {{v0}} is available', { v0: version }),
-    body: text('Open Options → Updates to review the upstream release.'),
+    title: text('SSH Manager {{v0}} is available', { v0: version }),
+    body: text('Open Options → Updates to find the download and release notes.'),
     silent: true,
   });
   notification.on('click', () => {
@@ -571,17 +571,17 @@ function announceUpdate(version) {
   notification.show();
 }
 
-/** Surface the latest upstream release without offering to install it. */
+/** Link to the published release. */
 function updateMenuItems() {
   if (!releaseChecksEnabled) return [];
   return [
     ...(update.releaseUrl ? [{
-      label: text('Upstream {{v0}} — View release', { v0: update.version }),
+      label: text('Version {{v0}} — View release page', { v0: update.version }),
       click: () => { if (update.releaseUrl) void shell.openExternal(update.releaseUrl); },
     }] : []),
     update.status === 'checking'
-      ? { label: text('Checking for upstream releases…'), enabled: false }
-      : { label: text('Check for Upstream Releases…'), click: requestUpdateCheck },
+      ? { label: text('Checking for updates…'), enabled: false }
+      : { label: text('Check for Updates…'), click: requestUpdateCheck },
     { type: 'separator' },
   ];
 }
@@ -627,7 +627,10 @@ function createTray() {
 // appear attributed to "electron.app.Electron" — and the approval feature is
 // built on the assumption that the person is told when an agent is blocked.
 // This must match `appId` in electron-builder.yml or the toast is orphaned.
-if (process.platform === 'win32') app.setAppUserModelId('com.bvisible.ssh-manager');
+if (process.platform === 'win32') {
+  const { desktopAppId } = require(path.join(engineRoot(), 'package.json'));
+  app.setAppUserModelId(desktopAppId);
+}
 
 /**
  * Files dropped on the Dock icon.

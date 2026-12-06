@@ -298,15 +298,15 @@ const HANDOVER_MS = 4000;
  */
 
 /**
- * What the desktop application knows about upstream releases, handed to the
+ * What the desktop application knows about releases, handed to the
  * control plane by the application's main process. Absent everywhere else:
  * `ssh-manager control` does not run release checks.
  *
  * @typedef {Object} AppUpdateSnapshot
  * @property {string} currentVersion - The version running now
  * @property {'idle'|'checking'|'available'|'error'} status
- * @property {string} [version] - Newer upstream version found by the last successful check
- * @property {string} [releaseUrl] - Link to the upstream release notes
+ * @property {string} [version] - Newer version found by the last successful check
+ * @property {string} [releaseUrl] - Link to the release notes
  * @property {string} [checkedAt] - ISO time of the last completed check
  * @property {string} [error] - Why the last check failed
  * @property {'stable'|'preview'} channel - Preview builds also check prereleases
@@ -2483,7 +2483,7 @@ export class ControlPlane {
   }
 
   /**
-   * Check for a newer upstream release.
+   * Check for a newer release.
    *
    * @param {import('http').ServerResponse} res - Response
    */
@@ -2493,7 +2493,7 @@ export class ControlPlane {
       await updates.check();
       return this.#json(res, 200, updates.snapshot());
     } catch (error) {
-      logger.warn('Upstream release check failed', { error: error.message });
+      logger.warn('Release check failed', { error: error.message });
       return this.#json(res, 500, { error: error.message, snapshot: updates.snapshot() });
     }
   }
@@ -2538,6 +2538,13 @@ export class ControlPlane {
     const status = this.desktop.status();
     if (!status.installed && !status.supported) {
       return this.#json(res, 400, { error: 'There is no desktop build for this platform', releases: RELEASES_PAGE });
+    }
+    if (!status.installed && status.method === 'manual') {
+      return this.#json(res, 400, {
+        error: 'Download the desktop app from GitHub Releases and install it manually.',
+        method: 'manual',
+        releases: RELEASES_PAGE,
+      });
     }
     // A .deb needs sudo, and a click cannot type a password. The page shows
     // the command instead; this is for a page that asked anyway.

@@ -75,7 +75,7 @@ export function Sidebar() {
 
   const update = useAppUpdate(s => s.info)
   const setOptionsTab = useWorkspace(s => s.setOptionsTab)
-  const upstreamVersion = update?.version
+  const availableVersion = update?.version
   const openUpdates = () => { setOptionsTab('updates'); setView('options') }
 
   // A panel icon, which is what this button does. It used to be a cross, and a
@@ -185,7 +185,7 @@ export function Sidebar() {
           only needs a look when it is not fine, and then it says so loudly at
           the top of the page as well. */}
       <div className="flex flex-col gap-1.5 px-2 pb-3 pt-2">
-        {sidebarExpanded && upstreamVersion && (
+        {sidebarExpanded && availableVersion && (
           <button
             type="button"
             onClick={openUpdates}
@@ -194,10 +194,10 @@ export function Sidebar() {
             <ArrowUpCircle className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
             <span className="min-w-0 flex-1">
               <span className="block font-bold">
-                {tr("Upstream update available")}
+                {tr("Update available")}
               </span>
               <span className="block truncate text-muted-foreground">
-                {tr("Version {{v0}}", { v0: upstreamVersion })}
+                {tr("Version {{v0}}", { v0: availableVersion })}
               </span>
             </span>
           </button>
@@ -205,7 +205,7 @@ export function Sidebar() {
         <SidebarItem
           icon={Settings}
           label={tr("Options")}
-          dot={Boolean(upstreamVersion)}
+          dot={Boolean(availableVersion)}
           dotLabel={tr("update available")}
           active={activeTabId === null && view === 'options'}
           expanded={sidebarExpanded}

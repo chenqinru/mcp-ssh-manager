@@ -774,8 +774,8 @@ export interface DesktopStatus {
   installed: boolean;
   path?: string | null;
   version?: string | null;
-  /** `terminal` where installing needs a password typed in a terminal (Linux .deb). */
-  method?: 'auto' | 'terminal' | null;
+  /** `terminal` needs sudo in a terminal. `manual` opens the download page. */
+  method?: 'auto' | 'terminal' | 'manual' | null;
   /** The version this engine would install: its own. */
   engineVersion?: string;
   /** Where to pick a file by hand when nothing can be installed here. */
@@ -825,7 +825,7 @@ export const agents = {
     post<{ client: AgentClient }>('/api/agents/use', { client, engine }),
 };
 
-/** Installed desktop version and the last check for a newer upstream release. */
+/** Installed desktop version and the last check for a newer release. */
 export interface AppUpdate {
   currentVersion: string;
   status: 'idle' | 'checking' | 'available' | 'error';

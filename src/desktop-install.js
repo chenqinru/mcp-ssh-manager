@@ -20,9 +20,10 @@
 //   1. the downloaded bytes have the manifest's size and SHA-256, computed
 //      while downloading into a private temporary directory;
 //   2. on macOS, the unpacked application passes `codesign --verify --deep
-//      --strict`, is signed by our Developer ID team, and Gatekeeper accepts it
-//      (`spctl`), which means Apple notarized it. On Windows and Linux the
-//      hash is the check.
+//      --strict`, is signed by the release's configured Developer ID team,
+//      and Gatekeeper accepts it (`spctl`). With no configured Developer ID
+//      team, macOS releases are available for manual installation only.
+//      On Windows and Linux the hash is the check.
 //
 // Any failure removes the temporary directory and installs nothing.
 //
@@ -40,18 +41,15 @@ import path from 'path';
 import { spawn } from 'child_process';
 import { Transform } from 'stream';
 import { pipeline } from 'stream/promises';
+import { MACOS_DEVELOPER_TEAM_ID, RELEASES_PAGE } from './project-info.js';
 
-/** Where people can pick a file by hand when there is nothing to install here. */
-export const RELEASES_PAGE = 'https://github.com/bvisible/mcp-ssh-manager/releases';
+export { RELEASES_PAGE };
 
 /** Release assets live under `<this>/v<version>/<file>`. */
 const RELEASE_BASE_URL = `${RELEASES_PAGE}/download`;
 
 /** A version this project releases: 4.0.0, 4.0.0-beta.3. Nothing else reaches a URL. */
 const RELEASE_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/;
-
-/** The Developer ID team of bVisible Sarl, which signs and notarizes the macOS build. */
-const TEAM_ID = 'BT249938WK';
 
 /** electron-builder's productName: the bundle, the Windows directory and executable. */
 const APP_NAME = 'SSH Manager';
@@ -82,7 +80,7 @@ const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
  * @property {boolean} installed - The application is where its installer puts it
  * @property {string|null} path - What to open: the .app, the .exe, the binary or the AppImage
  * @property {string|null} version - Its version, when it can be read
- * @property {'auto'|'terminal'|null} method - How a fresh install runs: by itself, or in a terminal (sudo)
+ * @property {'auto'|'terminal'|'manual'|null} method - How users can install a fresh copy
  */
 
 /**
@@ -118,7 +116,7 @@ const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
 
 /**
  * @typedef {Object} DesktopError
- * @property {'UNSUPPORTED'|'NEEDS_TERMINAL'|'NOT_FOUND'|'DOWNLOAD'|'VERIFY'|'INSTALL'} code
+ * @property {'UNSUPPORTED'|'NEEDS_TERMINAL'|'NEEDS_MANUAL_INSTALL'|'NOT_FOUND'|'DOWNLOAD'|'VERIFY'|'INSTALL'} code
  */
 
 /**
@@ -258,11 +256,12 @@ function macVersion(app) {
  * @param {string} platform
  * @param {string} arch
  * @param {NodeJS.ProcessEnv} env
- * @returns {{suffix: string, kind: 'mac'|'windows'|'deb'|'appimage', method: 'auto'|'terminal'}|null}
+ * @param {string|null} expectedMacTeamId
+ * @returns {{suffix: string, kind: 'mac'|'windows'|'deb'|'appimage', method: NonNullable<DesktopStatus['method']>}|null}
  */
-function releaseTarget(platform, arch, env) {
+function releaseTarget(platform, arch, env, expectedMacTeamId) {
   if (platform === 'darwin' && (arch === 'arm64' || arch === 'x64')) {
-    return { suffix: `${arch}.zip`, kind: 'mac', method: 'auto' };
+    return { suffix: `${arch}.zip`, kind: 'mac', method: expectedMacTeamId ? 'auto' : 'manual' };
   }
   // One NSIS installer carries both architectures.
   if (platform === 'win32' && (arch === 'x64' || arch === 'arm64')) {
@@ -321,6 +320,7 @@ function findInstalled(platform, env, applicationsDir) {
  * @param {string} [options.arch]
  * @param {NodeJS.ProcessEnv} [options.env]
  * @param {string} [options.applicationsDir] - The system Applications folder (tests point it elsewhere)
+ * @param {string|null} [options.expectedMacTeamId] - Trusted Developer ID team (overridden by tests)
  * @returns {DesktopStatus}
  */
 export function desktopStatus({
@@ -328,8 +328,9 @@ export function desktopStatus({
   arch = process.arch,
   env = process.env,
   applicationsDir = '/Applications',
+  expectedMacTeamId = MACOS_DEVELOPER_TEAM_ID,
 } = {}) {
-  const target = releaseTarget(platform, arch, env);
+  const target = releaseTarget(platform, arch, env, expectedMacTeamId);
   const found = findInstalled(platform, env, applicationsDir);
   return {
     supported: Boolean(target),
@@ -558,10 +559,11 @@ async function mustRun(run, command, args, code, message) {
  * @param {Runner} context.run
  * @param {string} context.applicationsDir
  * @param {string} context.home
+ * @param {string} context.expectedMacTeamId
  * @param {(update: ProgressUpdate) => void} context.report
  * @returns {Promise<string>} Where the application now is
  */
-async function installMac({ archive, temp, run, applicationsDir, home, report }) {
+async function installMac({ archive, temp, run, applicationsDir, home, expectedMacTeamId, report }) {
   const unpacked = path.join(temp, 'unpacked');
   fs.mkdirSync(unpacked, { mode: 0o700 });
   // ditto, not unzip: it keeps the bundle's symlinks and extended attributes,
@@ -574,8 +576,8 @@ async function installMac({ archive, temp, run, applicationsDir, home, report })
     'The code signature does not verify: nothing was installed');
   const details = await run('codesign', ['-dv', '--verbose=2', app]);
   const team = /^TeamIdentifier=(\S+)$/m.exec(`${details.stdout}\n${details.stderr}`)?.[1];
-  if (details.code !== 0 || team !== TEAM_ID) {
-    throw desktopError('VERIFY', `Signed by team ${team || 'unknown'}, not bVisible Sarl (${TEAM_ID}): nothing was installed`);
+  if (details.code !== 0 || team !== expectedMacTeamId) {
+    throw desktopError('VERIFY', `Expected Apple Developer ID team ${expectedMacTeamId}, found ${team || 'unknown'}. Nothing was installed`);
   }
   await mustRun(run, 'spctl', ['--assess', '--type', 'execute', app], 'VERIFY',
     'Gatekeeper refuses it (not notarized by Apple): nothing was installed');
@@ -617,6 +619,7 @@ async function installMac({ archive, temp, run, applicationsDir, home, report })
  * @param {Runner} [options.run]
  * @param {boolean} [options.terminal] - A person is at a terminal, so `sudo` may ask for a password
  * @param {string} [options.applicationsDir] - The system Applications folder (tests only)
+ * @param {string|null} [options.expectedMacTeamId] - Trusted Developer ID team (overridden by tests)
  * @param {string} [options.tmpRoot] - Where the private temporary directory is made
  * @returns {Promise<{path: string, version: string|null, downloaded: boolean}>}
  */
@@ -630,17 +633,21 @@ export async function installDesktop({
   run = runCommand,
   terminal = false,
   applicationsDir = '/Applications',
+  expectedMacTeamId = MACOS_DEVELOPER_TEAM_ID,
   tmpRoot = os.tmpdir(),
 } = {}) {
-  const before = desktopStatus({ platform, arch, env, applicationsDir });
+  const before = desktopStatus({ platform, arch, env, applicationsDir, expectedMacTeamId });
   if (before.installed) return { path: before.path, version: before.version, downloaded: false };
 
-  const target = releaseTarget(platform, arch, env);
+  const target = releaseTarget(platform, arch, env, expectedMacTeamId);
   if (!target) {
     throw desktopError('UNSUPPORTED', `There is no desktop build for ${platform} ${arch}. See ${RELEASES_PAGE}`);
   }
   if (target.method === 'terminal' && !terminal) {
     throw desktopError('NEEDS_TERMINAL', 'Installing the .deb needs your password: run `ssh-manager app` in a terminal');
+  }
+  if (target.method === 'manual') {
+    throw desktopError('NEEDS_MANUAL_INSTALL', `Download the macOS build from ${RELEASES_PAGE} and install it manually`);
   }
 
   const root = new URL(baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`);
@@ -698,7 +705,7 @@ export async function installDesktop({
 
     const home = homeOf(env);
     if (target.kind === 'mac') {
-      await installMac({ archive: file, temp, run, applicationsDir, home, report });
+      await installMac({ archive: file, temp, run, applicationsDir, home, expectedMacTeamId, report });
     } else if (target.kind === 'windows') {
       report({ phase: 'install' });
       // Silent, for this user only: no administrator rights, no window.
@@ -724,7 +731,7 @@ export async function installDesktop({
       }
     }
 
-    const after = desktopStatus({ platform, arch, env, applicationsDir });
+    const after = desktopStatus({ platform, arch, env, applicationsDir, expectedMacTeamId });
     if (!after.installed) throw desktopError('INSTALL', 'The installer finished, but the application is not where it should be');
     return { path: after.path, version: after.version ?? version, downloaded: true };
   } finally {

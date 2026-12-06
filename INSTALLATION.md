@@ -1,15 +1,19 @@
 # Installation Guide for MCP SSH Manager
 
+The desktop app includes the engine and is available from
+[GitHub Releases](https://github.com/chenqinru/mcp-ssh-manager/releases). Follow
+the steps below to install the CLI and engine from this fork's source.
+
 ## 📋 Prerequisites
 
-- **Node.js** (v18 or higher) - [Download](https://nodejs.org/)
+- **Node.js 24** for building the interface from source. [Download](https://nodejs.org/)
 - **Claude Code CLI** - [Installation Guide](https://claude.ai/code)
 - **Bash** (4.0+) - Pre-installed on macOS/Linux
 - **Git** - For cloning the repository
 
 Verify installations:
 ```bash
-node --version   # Should show v18.x.x or higher
+node --version   # Use v24.x
 claude --version # Should show Claude Code version
 bash --version   # Should show version 4.0 or higher
 ```
@@ -18,18 +22,18 @@ bash --version   # Should show version 4.0 or higher
 
 ```bash
 # 1. Clone the repository
-git clone https://github.com/bvisible/mcp-ssh-manager.git
+git clone https://github.com/chenqinru/mcp-ssh-manager.git
 cd mcp-ssh-manager
 
 # 2. Install dependencies
-npm install
+npm ci
+npm run build:ui
 
-# 3. Install the Bash CLI
-cd cli && ./install.sh
-cd ..
+# 3. Link the CLI and engine commands
+npm link
 
 # 4. Install to Claude Code
-claude mcp add ssh-manager node $(pwd)/src/index.js
+claude mcp add ssh-manager mcp-ssh-manager
 ```
 
 ## 🔧 Server Configuration
@@ -55,7 +59,7 @@ ssh-manager server remove # Remove server
 
 ### Manual Configuration
 
-Edit the `.env` file directly:
+Edit `~/.ssh-manager/.env` directly:
 
 ```env
 # Pattern: SSH_SERVER_[NAME]_[PROPERTY]
@@ -81,7 +85,6 @@ SSH_SERVER_DEV1_DEFAULT_DIR=/var/www
 
 ```bash
 ssh-manager --version
-# Should show: SSH Manager CLI v2.0.0
 ```
 
 ### 2. Check MCP Installation
@@ -114,7 +117,8 @@ source ~/.bashrc
 
 ```bash
 # Check .env file location
-export SSH_MANAGER_ENV="$(pwd)/.env"
+export SSH_MANAGER_ENV="$HOME/.ssh-manager/.env"
+export SSH_ENV_PATH="$SSH_MANAGER_ENV"
 ssh-manager server list
 ```
 
@@ -130,7 +134,7 @@ chmod 600 ~/.ssh/your_key
 ```bash
 # Restart Claude Code and re-add
 claude mcp remove ssh-manager
-claude mcp add ssh-manager node $(pwd)/src/index.js
+claude mcp add ssh-manager mcp-ssh-manager
 ```
 
 ## 🌍 Environment Variables
@@ -140,6 +144,7 @@ Set these in your shell profile (`~/.bashrc` or `~/.zshrc`):
 ```bash
 # Point to your .env file
 export SSH_MANAGER_ENV="/path/to/your/.env"
+export SSH_ENV_PATH="$SSH_MANAGER_ENV"
 
 # Optional: Set default log level
 export SSH_LOG_LEVEL="INFO"
@@ -155,7 +160,7 @@ To share with your team:
 
 ```bash
 # Create project configuration
-claude mcp add ssh-manager --scope project node $(pwd)/src/index.js
+claude mcp add ssh-manager --scope project mcp-ssh-manager
 ```
 
 This creates `.mcp.json` that can be committed to Git.
@@ -166,11 +171,8 @@ This creates `.mcp.json` that can be committed to Git.
 # Remove from Claude Code
 claude mcp remove ssh-manager
 
-# Uninstall CLI
-sudo rm /usr/local/bin/ssh-manager
-
-# Remove configuration
-rm -rf ~/.ssh-manager
+# Remove the global link created by npm link
+npm unlink -g mcp-ssh-manager
 ```
 
 ## 📚 Next Steps

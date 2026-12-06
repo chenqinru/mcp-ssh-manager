@@ -1,12 +1,15 @@
 {
   "name": "ssh-manager-desktop",
   "productName": "SSH Manager",
-  "version": "4.4.7",
+  "version": "4.4.7-tssh.1",
   "private": true,
   "description": "The SSH Manager control plane as a desktop application",
   "main": "main.js",
   "type": "module",
-  "author": "bvisible",
+  "author": {
+    "name": "chenqinru",
+    "email": "chenqinru@users.noreply.github.com"
+  },
   "license": "MIT",
   "scripts": {
     "start": "electron .",
@@ -28,5 +31,5 @@
   "overrides": {
     "minimatch@>=7.0.0 <11.0.1": "^11.0.1"
   },
-  "homepage": "https://github.com/bvisible/mcp-ssh-manager"
+  "homepage": "https://github.com/chenqinru/mcp-ssh-manager"
 }

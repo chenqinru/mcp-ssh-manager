@@ -18,7 +18,7 @@
  */
 
 import { logger } from './logger.js';
-import { commandWordProblem, readSegments, splitShellCommand } from './shell-segments.js';
+import { commandReadings, commandWordProblem, splitShellCommand } from './shell-segments.js';
 
 const MODE_UNRESTRICTED = 'unrestricted';
 const MODE_READONLY = 'readonly';
@@ -93,13 +93,13 @@ const READONLY_DENY_REGEX = [
   /(^|[\s;&|]|\/s?bin\/)dnf\s+(install|remove|update|upgrade)/,
   /(^|[\s;&|]|\/s?bin\/)pip\s+(install|uninstall)/,
   /(^|[\s;&|]|\/s?bin\/)npm\s+(install|uninstall|publish)/,
-  /(^|[\s;&|]|\/s?bin\/)git\s+(reset\s+--hard|push\s+.*--force|clean\s+-fd?)/,
+  /(^|[\s;&|]|\/s?bin\/)git\s+(reset\s+--hard|push\s+(?!\s)(?:(?![\s;&|]git\s+push\s).)*?--force|clean\s+-fd?)/,
   />\s*\/(?!dev\/null|dev\/stdout|dev\/stderr|tmp)/, // redirect to non-tmp/non-devnull file
   />>\s*\/(?!dev\/null|tmp)/,                          // append-redirect to non-tmp file
   /\|\s*sh(\s|$)/,
   /\|\s*bash(\s|$)/,
-  /curl\s+[^|]*\|\s*(sh|bash)/,
-  /wget\s+[^|]*\|\s*(sh|bash)/,
+  /curl\s+(?!\s)(?:(?!curl\s)[^|])*\|\s*(sh|bash)/,
+  /wget\s+(?!\s)(?:(?!wget\s)[^|])*\|\s*(sh|bash)/,
 ];
 
 /**
@@ -153,6 +153,93 @@ function getCompiledPatterns(serverConfig) {
   return entry;
 }
 
+// The address ssh_tunnel_create listens on when no localHost is given.
+const TUNNEL_DEFAULT_HOST = '127.0.0.1';
+
+/**
+ * Is this a listening address that only this machine can reach?
+ * An empty value is the tool's own default, 127.0.0.1. Anything else that is not
+ * spelled as loopback (a wildcard, a LAN address, a name) is read as reachable
+ * from elsewhere: a name could resolve to anything.
+ * @param {unknown} host
+ * @returns {boolean}
+ */
+function isLoopbackHost(host) {
+  if (host === undefined || host === null || host === '') return true;
+  if (typeof host !== 'string') return false;
+  if (host.toLowerCase() === 'localhost' || host === '::1') return true;
+  const octets = /^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  return Boolean(octets) && octets.slice(1).every(octet => Number(octet) <= 255);
+}
+
+/**
+ * ssh_tunnel_create under readonly and restricted: a tunnel that stays on this
+ * machine (a local forward or a SOCKS proxy on loopback) is how a database or an
+ * internal page is reached, and stays allowed. One that listens for other
+ * machines, or a remote forward that opens a port on the server, is an exposure
+ * these modes exist to prevent.
+ * @param {any} serverConfig
+ * @param {string} mode
+ * @param {any} args - the tool arguments, as validated by the tool's schema
+ * @returns {{ allowed: boolean, reason?: string }}
+ */
+function evaluateTunnelCreate(serverConfig, mode, args) {
+  const refuse = why => ({
+    allowed: false,
+    reason: `Tool "ssh_tunnel_create" refused on server "${serverConfig.name}" (mode: ${mode}): ${why}.`,
+  });
+  if (!args || typeof args !== 'object') return refuse('the tunnel request could not be checked');
+  if (args.type === 'remote') {
+    return refuse('a remote forward opens a port on the server');
+  }
+  if (args.type !== 'local' && args.type !== 'dynamic') {
+    return refuse(`the tunnel type ${JSON.stringify(args.type)} could not be checked`);
+  }
+  if (!isLoopbackHost(args.localHost)) {
+    return refuse(`it would listen on ${JSON.stringify(args.localHost)}, and only ${TUNNEL_DEFAULT_HOST}, 127.x.x.x, ::1 or localhost keep it on this machine`);
+  }
+  return { allowed: true };
+}
+
+/**
+ * Whether commands on this server are checked or asked about before they run.
+ * What is read then has to be what runs.
+ * @param {any} serverConfig
+ * @returns {boolean}
+ */
+export function commandsAreChecked(serverConfig) {
+  const mode = serverConfig?.mode;
+  if (mode && mode !== MODE_UNRESTRICTED) return true;
+  return String(serverConfig?.approval ?? 'never').toLowerCase() !== 'never';
+}
+
+// A command has no use for a control character, and in a session one changes the
+// line after it was checked: the shell's history characters are moved onto two
+// of them (see session-manager.js). Tab and newline stay. The session turns CRLF
+// into newlines before the check, so no carriage return is left here.
+// eslint-disable-next-line no-control-regex
+const SESSION_CONTROL = /[\x00-\x08\x0b-\x1f\x7f]/;
+// For the other tools a lone carriage return matters: PowerShell ends a command there.
+const LONE_CR = /\r(?!\n)/;
+
+/**
+ * Refuse a command holding characters that change what runs after it was read.
+ * @returns {{ allowed: false, reason: string } | null}
+ */
+function rewritingCharacter(serverConfig, toolName, command) {
+  if (typeof command !== 'string' || !COMMAND_BEARING_TOOLS.has(toolName)) return null;
+  const mode = serverConfig?.mode;
+  let why = null;
+  if (toolName === 'ssh_session_send') {
+    if (commandsAreChecked(serverConfig) && SESSION_CONTROL.test(command)) {
+      why = 'it holds a control character or a lone carriage return, which a session may read as something other than what was checked';
+    }
+  } else if (mode && mode !== MODE_UNRESTRICTED && LONE_CR.test(command)) {
+    why = 'it holds a lone carriage return, which some shells read as the start of another command';
+  }
+  return why ? { allowed: false, reason: `Command refused on server "${serverConfig.name}": ${why}.` } : null;
+}
+
 /**
  * Evaluate whether a tool invocation is allowed under the server's policy.
  *
@@ -162,9 +249,14 @@ function getCompiledPatterns(serverConfig) {
  * @param {Object} serverConfig - the server config object from config-loader.js
  * @param {string} toolName     - MCP tool name (e.g. "ssh_execute")
  * @param {string} [command]    - optional command string for COMMAND_BEARING_TOOLS
+ * @param {any} [args]          - the tool arguments, read only by ssh_tunnel_create
  * @returns {{ allowed: boolean, reason?: string }}
  */
-export function evaluatePolicy(serverConfig, toolName, command) {
+export function evaluatePolicy(serverConfig, toolName, command, args) {
+  // Applies to approval too, which leaves the mode unrestricted.
+  const rewritten = rewritingCharacter(serverConfig, toolName, command);
+  if (rewritten) return rewritten;
+
   // Backward-compat fast path: no server config, missing mode, or unrestricted mode
   // → identical behavior to pre-v3.5.0. Not a single regex is compiled or matched.
   const mode = serverConfig && serverConfig.mode;
@@ -179,28 +271,25 @@ export function evaluatePolicy(serverConfig, toolName, command) {
         reason: `Tool "${toolName}" is disabled on server "${serverConfig.name}" (mode: readonly).`,
       };
     }
+    if (toolName === 'ssh_tunnel_create') return evaluateTunnelCreate(serverConfig, mode, args);
     if (COMMAND_BEARING_TOOLS.has(toolName) && typeof command === 'string') {
       // The whole line, then each command in it, including those inside $(…)
       // and backticks: `echo $(rm -rf x)` has no space before its `rm`.
       // Each of them as the shell reads it too: `r\<newline>m`, `r""m` and `r${x}m` are `rm`.
       // And as the command it is inside a group: `(rm x)`, `{rm x}` and `if "rm" x` run `rm` (GHSA-c577-5jq9-pqq3).
-      const { segments, substitutions } = splitShellCommand(command);
-      const { texts, unreadable } = readSegments([...segments, ...substitutions]);
+      const { finds, unreadable } = commandReadings(command);
       if (unreadable) {
         return {
           allowed: false,
           reason: `Command refused on server "${serverConfig.name}" (mode: readonly): it uses ${unreadable}, which the destructive patterns cannot follow.`,
         };
       }
-      for (const text of [command, ...texts]) {
-        for (const re of READONLY_DENY_REGEX) {
-          if (re.test(text)) {
-            return {
-              allowed: false,
-              reason: `Command refused on server "${serverConfig.name}" (mode: readonly): matches built-in destructive pattern ${re}.`,
-            };
-          }
-        }
+      const destructive = READONLY_DENY_REGEX.find(finds);
+      if (destructive) {
+        return {
+          allowed: false,
+          reason: `Command refused on server "${serverConfig.name}" (mode: readonly): matches built-in destructive pattern ${destructive}.`,
+        };
       }
     }
     return { allowed: true };
@@ -219,6 +308,7 @@ export function evaluatePolicy(serverConfig, toolName, command) {
           reason: `Tool "${toolName}" is disabled on server "${serverConfig.name}" (mode: restricted blocks mutating tools by default).`,
         };
       }
+      if (toolName === 'ssh_tunnel_create') return evaluateTunnelCreate(serverConfig, mode, args);
       return { allowed: true };
     }
 
@@ -243,12 +333,9 @@ export function evaluatePolicy(serverConfig, toolName, command) {
     // A DENY pattern is tested on what each command is as typed and on what the
     // shell makes of it: `r""m`, `r\m`, `r${x}m` and a backslash-newline inside the
     // name all run `rm` (GHSA-4fp4-fggm-cf5c). The ALLOW patterns stay on the text as typed.
-    const { texts: readings, unreadable, guessed } = readSegments(segments);
-    for (const re of deny) {
-      for (const text of [command, ...readings]) {
-        if (re.test(text)) return refuse(`matches DENY pattern ${re}`);
-      }
-    }
+    const { finds, unreadable, guessed } = commandReadings(command);
+    const denied = deny.find(finds);
+    if (denied) return refuse(`matches DENY pattern ${denied}`);
 
     if (allow.length === 0) {
       return refuse('no ALLOW_PATTERNS configured — restricted mode requires an explicit allowlist');

@@ -351,6 +351,11 @@ try {
   assert.equal(pendingRequests, 1);
   assert.equal(seen.length, deniedCount + 1);
   ok('approval refuses without a broker and executes once after an explicit allow');
+  fs.writeFileSync(vault, JSON.stringify({ version: 1, servers: { prod: { ...config, approval: 'destructive' } } }));
+  const tunnel = await call('ssh_tunnel_create', { server: 'prod', type: 'dynamic', localPort: 8080 });
+  assert.equal(tunnel.isError, true);
+  assert.match(text(tunnel), /tunnels/);
+  assert.equal(pendingRequests, 1, 'an unsupported tunnel must never request approval');
 
   fs.writeFileSync(vault, JSON.stringify({ version: 1, servers: { prod: { ...config, mode: 'restricted', allowPatterns: ['^printf fixture$'] } } }));
   const policyCount = seen.length;

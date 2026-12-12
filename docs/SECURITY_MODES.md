@@ -99,6 +99,58 @@ parenthesis right after a word (`ls *(e:rm:)`, a zsh glob qualifier that runs a
 command) is refused. Quoted text is not touched: `grep -E "(error|kill)" /var/log/syslog`
 and `(cd /var/log && ls)` still run.
 
+Approval `destructive` reads a command the same way. Up to 4.4.9 it tested its list
+on the text as typed, so quotes, a backslash or a backslash at the end of a line
+spelled a listed command with no question asked, and `readonly` and `restricted`
+missed some spellings too
+([GHSA-m78v-cj8x-vppq](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-m78v-cj8x-vppq)).
+Since then:
+
+- all three also read a command with its redirections taken out
+  (`systemctl 2>/dev/null stop nginx`), a substitution in what a redirection writes
+  to (`echo ok > $(…)`), and `$IFS` both as a blank and as nothing;
+- a quoted argument is also read without its quotes, and a pattern counts on that
+  reading only where it starts at the name of the command, behind `sudo`, `env`,
+  `timeout`, `xargs`, `find -exec` and the like: `systemctl "stop" nginx` is
+  `systemctl stop nginx`, and `grep "kill" log` is still no `kill`. What a
+  redirection names is read without its quotes too (`> "/etc/passwd"`);
+- `restricted` refuses a backslash and a newline inside a word or an operator. After
+  a space, the usual way to cut a long command, nothing changes;
+- some constructs can make the reading lose its place: a here-document, `$'…'`,
+  `\'`, `${…}` with an operator, a substitution beside a `#` or a `case`, a word cut
+  over two lines. Such a line is also read word by word, with no quoting carried
+  from one word to the next, so a listed word inside one of its strings can be matched;
+- approval asks about a name spelled with `$_` (`echo m; r$_`), except on a
+  `windows` server, where `$_` is PowerShell's;
+- a line with more to read than is followed (some 4 MB of readings, or 32
+  substitutions inside one another) is asked about by approval and refused by the
+  two modes.
+
+### Sessions: the line that was checked is the line that runs
+
+An interactive shell behind a terminal rewrites what it is given: the shell expands history references (`!!`, `^old^new`),
+and the terminal acts on control characters (Ctrl-U erases the line, DEL a character). So on a server with `readonly`,
+`restricted` or approval, `ssh_session_start` opens a shell **without a terminal**:
+
+- each command is handed to the shell as one quoted string, the way `ssh_execute` hands one over;
+- history expansion is switched off and the history is given no room, so that no line can be rebuilt or run again with a
+  change (`!!`, `fc`);
+- a command holding a control character other than tab and newline is refused (CRLF line ends are turned into newlines
+  before the command is checked);
+- nothing a command starts can read what is sent next: `cat`, `read` or a shell opened on its own get an empty input;
+- a shell that cannot be set this way is not opened.
+
+The working directory, variables and functions are still kept from one command to the next. What a terminal session had and
+this one does not: full-screen programs, password prompts, `docker exec -it`, and what `.bashrc` or `.zshrc` set (the login
+profile is read, and where bash also reads it by itself, as Debian's does, it runs twice). A command still running when the
+session is closed is sent SIGHUP; a server that does not accept signals lets it finish.
+
+**A session keeps its state, and the check reads one command at a time.** A variable, a function or, in zsh, an alias or a
+line stored on purpose (`fc -p`, `print -s`) by an earlier command changes what a later one does, and the later one is judged by its own text. Where that matters, use
+`restricted` with patterns that cannot define any of them, or turn sessions off (`ssh-manager tools disable sessions`).
+
+An audit log alone does not change the session: it records the line that was sent, which a terminal session can still rewrite.
+
 ## Configuration
 
 ### Environment variables / `.env`
@@ -172,6 +224,37 @@ folder named, not what rsync does inside it.
 
 If you download to a folder of your own from a `readonly` or `restricted` server, set
 `TRANSFER_ROOT` to that folder.
+
+### What no transfer writes: SSH Manager's own files
+
+Whatever the mode and whatever the transfer root, `ssh_download` and an `ssh_sync` pull
+never write a file the engine obeys or runs:
+
+- everything in `~/.ssh-manager` (or `SSH_MANAGER_HOME`), except its `transfers/` folder;
+- the vault, its key and the settings beside it, the `.env`, TOML and groups files the
+  engine reads, a relocated `known_hosts` and the approval sockets, wherever they are;
+- the code that runs: the engine, the `ssh-manager` command, the approval interface, the
+  desktop application that carries them, Node itself and every folder it searches for
+  modules.
+
+A link, a relative path, `..` or another spelling that leads to one of them is refused
+too. A `TRANSFER_ROOT` set to a folder inside the manager folder opens that folder; one
+that contains the manager folder opens nothing in it.
+
+What a pull writes is chosen by the server, which need not honour an exclusion. So
+nothing is filtered out:
+
+- a pull is refused into a folder that holds one of these files, your home directory for
+  instance: name a subfolder;
+- it is refused into a folder from which a symbolic link, direct or through linked
+  folders, leads to one of them or to a folder above them, and into one holding a folder
+  that can be written but not listed;
+- a pull copies no symbolic link: rsync would write through a link it had just been sent.
+
+This is not a sandbox for the rest of your machine. A server in `unrestricted` mode with
+no `TRANSFER_ROOT` can still write your shell start-up files, `~/.ssh`, other programs of
+yours or your MCP client's settings, and read any file you can read. Give it a
+`TRANSFER_ROOT` if the agent must not.
 
 ## Audit log
 
@@ -264,14 +347,22 @@ SSH_SERVER_CLIENT_PROD_AUDIT_LOG=~/.ssh-manager/audit/client-prod.jsonl
 `ssh_key_manage` (only `accept` / `remove`), `ssh_alert_setup` (only `set`),
 `ssh_process_manager` (only `kill`).
 
+**Gated by what they open:** `ssh_tunnel_create`. In `readonly` and `restricted`
+mode only a tunnel that stays on this machine is created: a local forward or a SOCKS
+proxy whose `localHost` is `127.0.0.1` (or another `127.x.x.x`), `::1` or `localhost`.
+A listener on any other address (`0.0.0.0`, a LAN address, a name) and every remote
+forward, which opens a port on the server, are refused. Up to 4.4.7 these modes did
+not look at tunnels at all. Approval `destructive` asks before a tunnel opens.
+
 **Not gated** (pure reads or local-only state — no remote effect to block; the
-local side of `ssh_download` is held to the transfer root, see above):
+local side of `ssh_download` is held to the transfer root, and never reaches SSH Manager's
+own files, see above):
 `ssh_list_servers`, `ssh_download`, `ssh_tail`, `ssh_monitor`, `ssh_history`,
 `ssh_health_check`, `ssh_service_status`, `ssh_db_list`, `ssh_db_query`
 (one SELECT run in a read-only transaction; for MongoDB a filter document,
 never code), `ssh_backup_list`, `ssh_session_start`,
 `ssh_session_list`, `ssh_session_close`, `ssh_connection_status`,
-`ssh_tunnel_*`, `ssh_group_manage`, `ssh_command_alias`, `ssh_alias`,
+`ssh_tunnel_list`, `ssh_tunnel_close`, `ssh_group_manage`, `ssh_command_alias`, `ssh_alias`,
 `ssh_hooks`, `ssh_profile`.
 
 ## Limitations
@@ -280,7 +371,8 @@ never code), `ssh_backup_list`, `ssh_session_start`,
   permissions of the SSH user. Use a dedicated low-privilege account for
   servers in `readonly` / `restricted` mode.
 - **Regex-based filtering can be bypassed** with creative command crafting
-  (encoded payloads, indirection via shell variables, etc.). Treat `readonly`
+  (encoded payloads, indirection via shell variables, quoting tricks nested in one
+  another, etc.). This holds for approval `destructive` too. Treat `readonly`
   as protection against accidents and prompt injection of the common form,
   not as an unbreakable shell escape. `restricted` is the stronger of the two:
   every command must be one you allowed, so keep its patterns narrow — an

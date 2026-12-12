@@ -7,13 +7,14 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 
 export async function verifyMCPFiles(plane, root, scratch) {
   const config = plane.store.getAllDecrypted().box;
+  const managerHome = path.join(scratch, 'mcp-state');
   const source = path.join(scratch, 'local source.bin');
   const download = path.join(scratch, 'local download.bin');
   const bytes = Buffer.from(Array.from({ length: 128 * 1024 }, (_, index) => index % 256));
   fs.writeFileSync(source, bytes);
   const remote = '/中文 file; literal.bin';
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('SSH_') && !key.startsWith('MCP_SSH_')));
-  Object.assign(env, { SSH_MANAGER_HOME: scratch, SSH_MANAGER_VAULT: plane.store.vaultPath,
+  Object.assign(env, { SSH_MANAGER_HOME: managerHome, SSH_MANAGER_VAULT: plane.store.vaultPath,
     SSH_MANAGER_KEY_SOURCE: 'file', SSH_ENV_PATH: path.join(scratch, 'absent.env'),
     SSH_CONFIG_PATH: path.join(scratch, 'absent.toml'), SSH_MANAGER_APPROVAL_SOCKET: path.join(scratch, 'absent.sock'),
     SSH_LOG_FILE: path.join(scratch, 'mcp.log'), SSH_HISTORY_FILE: path.join(scratch, 'history.json') });
@@ -31,6 +32,11 @@ export async function verifyMCPFiles(plane, root, scratch) {
     const downloaded = await call('ssh_download', { localPath: download, remotePath: remote });
     assert.match(text(downloaded), /downloaded successfully/, text(downloaded));
     assert.deepEqual(fs.readFileSync(download), bytes);
+    const tsshConfig = fs.readFileSync(config.tsshConfigPath);
+    const protectedDownload = await call('ssh_download', { localPath: config.tsshConfigPath, remotePath: remote });
+    assert.equal(protectedDownload.isError, true);
+    assert.match(text(protectedDownload), /SSH Manager's own files/);
+    assert.deepEqual(fs.readFileSync(config.tsshConfigPath), tsshConfig);
     plane.store.setServer('box', { ...config, mode: 'readonly' });
     const blocked = await call('ssh_upload', { localPath: source, remotePath: '/must-not-write' });
     assert.equal(blocked.isError, true);

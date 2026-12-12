@@ -18,7 +18,7 @@
 </p>
 
 **About this fork.** Based on [bvisible/mcp-ssh-manager](https://github.com/bvisible/mcp-ssh-manager)
-v4.4.7, this fork adds [tssh support](docs/TSSH.md), selected-server health
+v4.4.11, this fork adds [tssh support](docs/TSSH.md), selected-server health
 checks and bulk imports with configurable permissions. The original project
 and this fork are distributed under the [MIT license](LICENSE).
 
@@ -231,7 +231,7 @@ against a process that already controls your local user account or vault files.
 If you had `SSH_SERVER_*_APPROVAL` set in a file, the engine says
 so on every start rather than quietly leaving you unprotected.
 
-The `destructive` list is deliberately short. A prompt that cries wolf gets clicked through without being read, which is worse than no prompt at all: `systemctl restart` does not interrupt you, `systemctl stop` does.
+The `destructive` list is deliberately short. A prompt that cries wolf gets clicked through without being read, which is worse than no prompt at all: `systemctl restart` does not interrupt you, `systemctl stop` does. Opening a tunnel interrupts you too, because it opens a network path.
 
 When a request requires approval, a timeout, unreachable socket or disconnected control plane denies it. If nothing is listening, start `ssh-manager control` or the desktop app before retrying. Servers with approval disabled keep working headlessly.
 
@@ -721,6 +721,14 @@ The hero animation ships twice, light and dark, swapped by `<picture>` on `prefe
 ---
 
 ## Upstream release history
+
+**[4.4.11](https://github.com/bvisible/mcp-ssh-manager/releases/tag/v4.4.11) — a security fix: `ssh-manager export` no longer writes passwords.** An export to `.env` or `.toml` wrote each server's password, key passphrase and sudo password in clear, the ones held in the encrypted vault included, while the command said that no password is included ([GHSA-pvxm-ghmq-49mq](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-pvxm-ghmq-49mq), reported by @agerescue). It now leaves the three out, as the `.csv` and `.xlsx` exports always did. **If you exported to `.env` or `.toml` with an earlier release, that file holds your passwords: delete it, and change them if it was shared or committed.** Also: the FileZilla import reads a site's remote directory as the path it stands for (#211, by @agerescue).
+
+**[4.4.10](https://github.com/bvisible/mcp-ssh-manager/releases/tag/v4.4.10) — two security fixes: `readonly`, `restricted` and approval `destructive` judge a command as the shell will run it.** A line sent into a persistent session could be rebuilt by the shell or the terminal after it had been checked ([GHSA-m8j2-5c59-g666](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-m8j2-5c59-g666), high, reported by @hgrgr). A quote or a backslash inside a command name passed approval, and some redirections passed `readonly` ([GHSA-m78v-cj8x-vppq](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-m78v-cj8x-vppq), high). Both are closed. On a server with `readonly`, `restricted` or approval, a session now has no terminal, so full-screen programs and password prompts do not work there, and approval may ask a little more often. These three remain guard rails, not a sandbox.
+
+**[4.4.9](https://github.com/bvisible/mcp-ssh-manager/releases/tag/v4.4.9) — a security fix: a transfer no longer rewrites SSH Manager's own settings, and a server cannot write outside the folder you pull into.** `ssh_download` could overwrite the vault, the hooks or the server configuration without a question ([GHSA-m2v5-gmvh-fr4g](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-m2v5-gmvh-fr4g), high). An `ssh_sync` pull let the server write elsewhere through a symbolic link it sent ([GHSA-6hxv-f7w2-f858](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-6hxv-f7w2-f858), high). Both are closed. A pull no longer copies symbolic links, and a pull into a folder that holds SSH Manager's files, such as your home directory, is refused: name a subfolder.
+
+**[4.4.8](https://github.com/bvisible/mcp-ssh-manager/releases/tag/v4.4.8) — a security fix: the command you approve is the one that runs, and `readonly` and `restricted` keep tunnels on your machine.** An agent could rewrite a command alias while you were looking at the approval for it, and the server ran the new command ([GHSA-hv62-w4vq-89rp](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-hv62-w4vq-89rp), high). The alias is now read once. On a `readonly` or `restricted` server, `ssh_tunnel_create` refused nothing: it could listen on `0.0.0.0` or open a port on the server. Those two modes now allow only a tunnel on loopback, and approval `destructive` asks before a tunnel opens. Reported by @ucsurf.
 
 **[4.4.7](https://github.com/bvisible/mcp-ssh-manager/releases/tag/v4.4.7) — a security fix: `ssh_deploy` ignored the transfer root.** On a server with a `TRANSFER_ROOT`, a deploy could send any file of your machine to that server ([GHSA-w6p4-h278-pj6q](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-w6p4-h278-pj6q), high). It now refuses a file outside the root, as an upload does. Servers without a `TRANSFER_ROOT` are unaffected. Reported by @nicholaswilliamsons09. Also in this version: Options gains an About tab and reads in a calmer order, and the desktop application now quits when the system asks it to.
 

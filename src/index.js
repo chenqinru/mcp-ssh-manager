@@ -14,7 +14,7 @@ import path from 'path';
 import crypto from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { isDeepStrictEqual } from 'node:util';
-import { envFileChoice, envFileProblem, expandHomePath, projectEnvNotice } from './config-paths.js';
+import { envFileChoice, envFileProblem, expandHomePath, obeyedEnvFiles, projectEnvNotice } from './config-paths.js';
 import { fileURLToPath } from 'url';
 import { ServerConfigManager } from './server-config-manager.js';
 import {
@@ -157,10 +157,11 @@ import {
 import { loadToolConfig, isToolEnabled } from './tool-config-manager.js';
 import { evaluatePolicy } from './policy.js';
 import { buildBackgroundCommand, parseBackgroundStart } from './background-job.js';
-import { needsApproval, isControlPlaneListening, requestDecision, buildRequest, isApprovalExempt, isReadOnlyAction, HANDLER_GATED_TOOLS } from './approval.js';
+import { needsApproval, isControlPlaneListening, requestDecision, buildRequest, defaultSocketPath, isApprovalExempt, isReadOnlyAction, HANDLER_GATED_TOOLS } from './approval.js';
 import { shellQuote, shellPath, safeInteger, withRemoteTimeout, positional, databaseName } from './shell-quote.js';
-import { openStream } from './live-stream.js';
+import { openStream, streamSocketPath } from './live-stream.js';
 import { transferPolicy, confineLocalPath } from './transfer-paths.js';
+import { ownFiles, writeTarget, syncTarget } from './own-files.js';
 import { auditLog, sanitize } from './audit.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -194,6 +195,30 @@ const serverConfigManager = new ServerConfigManager({
   tomlPath: getRuntimeEnv('SSH_CONFIG_PATH'),
   preferToml: getRuntimeEnv('PREFER_TOML_CONFIG') === 'true'
 });
+
+// What no transfer may write: this engine's own settings and program. Taken at
+// each transfer, since a file or a link can appear while the server runs.
+function engineFiles() {
+  const installRoot = path.join(__dirname, '..');
+  const servers = toolContext.getStore()?.servers ?? serverConfigManager.servers;
+  const tsshServers = Object.values(servers).filter(config => config.backend === 'tssh');
+  const tsshFiles = tsshServers.flatMap(({ tsshConfigPath, tsshPath }) => [
+    expandHomePath(tsshConfigPath || '~/.ssh/config'),
+    tsshPath && /[\\/]/.test(tsshPath) ? expandHomePath(tsshPath) : undefined,
+  ]);
+  if (tsshServers.length) {
+    tsshFiles.push(expandHomePath('~/.tssh.conf'), expandHomePath('~/.config/tssh/tssh.conf'));
+  }
+  return ownFiles({
+    vaultPath: serverConfigManager.vaultPath,
+    tomlPath: serverConfigManager.tomlPath,
+    envFiles: obeyedEnvFiles(envChoice, { projectRoot: installRoot }),
+    extraFiles: tsshFiles,
+    // On Windows these are named pipes, not files.
+    sockets: process.platform === 'win32' ? [] : [defaultSocketPath(), streamSocketPath()],
+    installRoot,
+  });
+}
 
 // Let the group layer read the loaded servers, so groups can be derived from
 // each server's `group` field (and so the 'all' group also sees TOML servers).
@@ -284,7 +309,7 @@ async function getServerConfig(serverName) {
 async function applyServerPolicy(serverName, toolName, args, command) {
   const serverConfig = await getServerConfig(serverName);
   const readOnlyAction = isReadOnlyAction(toolName, args);
-  const policy = evaluatePolicy(serverConfig, readOnlyAction ? `${toolName}:read` : toolName, command);
+  const policy = evaluatePolicy(serverConfig, readOnlyAction ? `${toolName}:read` : toolName, command, args);
   if (!policy.allowed) {
     auditLog(serverConfig, toolName, args, policy);
     return {
@@ -302,6 +327,14 @@ async function applyServerPolicy(serverName, toolName, args, command) {
       ],
       isError: true,
     };
+  }
+
+  // An unsupported operation cannot proceed even after operator approval.
+  try {
+    assertBackendTool(serverConfig, toolName, args);
+  } catch (error) {
+    auditOutcome(serverConfig, toolName, args, null, error);
+    throw error;
   }
 
   // Servers without approval retain the headless v3 path. Once approval is
@@ -718,15 +751,12 @@ function registerToolConditional(toolName, schema, handler) {
           canonicalArgs = { ...args, server: config.name };
           const command = toolName === 'ssh_execute'
             ? expandCommandAlias(args.command) : args.command;
+          // The handler runs what was checked, not what the alias file holds by
+          // then: an alias rewritten while an approval is open cannot swap the command.
+          if (toolName === 'ssh_execute') canonicalArgs.command = command;
           const denied = await applyServerPolicy(config.name, toolName, canonicalArgs, command);
           if (denied) return denied;
         } catch (error) {
-          return { isError: true, content: [{ type: 'text', text: error.message }] };
-        }
-        try {
-          assertBackendTool(config, toolName, canonicalArgs);
-        } catch (error) {
-          auditOutcome(config, toolName, canonicalArgs, null, error);
           return { isError: true, content: [{ type: 'text', text: error.message }] };
         }
         // A handler error still reaches the SDK after its outcome is recorded.
@@ -766,10 +796,11 @@ registerToolConditional(
     // Cap timeout at maximum allowed
     const cappedTimeout = Math.min(timeout, TIMEOUTS.MAX_COMMAND_TIMEOUT);
 
-    // Expand aliases BEFORE policy evaluation so the user can't bypass a DENY
-    // regex by hiding a destructive command behind an alias.
-    const expandedCommand = expandCommandAlias(command);
-
+    // The shared guard expanded the aliases before the policy and the approval
+    // looked at the command, so that a DENY regex cannot be dodged behind an
+    // alias, and passed the result here. It is not expanded a second time:
+    // the alias file may have changed since the operator said yes.
+    const expandedCommand = command;
 
     try {
       const ssh = await getConnection(serverName);
@@ -991,7 +1022,7 @@ registerToolConditional(
 registerToolConditional(
   'ssh_download',
   {
-    description: 'Downloads one remote file from the named server to a local destination path over SFTP, overwriting any existing local file at that path. Affects only the local filesystem and is read-only on the remote side, so it stays allowed even on servers in readonly or restricted security mode, where the local path must be inside the transfer folder (~/.ssh-manager/transfers, or the transferRoot set on the server): a relative path is read from it, and anything outside it, or reached through a link, is refused. On other servers the local path is unrestricted unless a transferRoot is set. Reads the remote file using the configured SSH user, which must have permission to read it. Handles single files only; use ssh_sync for directories.',
+    description: 'Downloads one remote file from the named server to a local destination path over SFTP, overwriting any existing local file at that path. Affects only the local filesystem and is read-only on the remote side, so it stays allowed even on servers in readonly or restricted security mode, where the local path must be inside the transfer folder (~/.ssh-manager/transfers, or the transferRoot set on the server): a relative path is read from it, and anything outside it, or reached through a link, is refused. On other servers the local path is unrestricted unless a transferRoot is set. In every mode, SSH Manager\'s own files (its settings, hooks, vault and program) are never written. Reads the remote file using the configured SSH user, which must have permission to read it. Handles single files only; use ssh_sync for directories.',
     inputSchema: {
       server: z.string().describe('Server name'),
       remotePath: z.string().describe('Remote file path'),
@@ -1011,17 +1042,19 @@ registerToolConditional(
       logger.logTransfer('download', serverName, remotePath, target);
       const startTime = Date.now();
 
+      // Whatever the mode, never over a file this engine obeys (own-files.js).
+      const landed = writeTarget(engineFiles(), target, { open: policy?.explicit ? [policy.root] : [] });
       if (policy) {
-        const partial = `${target}.part-${crypto.randomBytes(4).toString('hex')}`;
+        const partial = `${landed}.part-${crypto.randomBytes(4).toString('hex')}`;
         try {
           await ssh.getFile(partial, remotePath);
-          fs.renameSync(partial, target);
+          fs.renameSync(partial, landed);
         } catch (error) {
           fs.rmSync(partial, { force: true });
           throw error;
         }
       } else {
-        await ssh.getFile(target, remotePath);
+        await ssh.getFile(landed, remotePath);
       }
 
       const fileStats = fs.statSync(target);
@@ -1066,7 +1099,7 @@ registerToolConditional(
 registerToolConditional(
   'ssh_sync',
   {
-    description: 'Synchronizes files or directories between local and remote using rsync over SSH on the named server. Each of source and destination must carry a local: or remote: prefix and one side must be local and the other remote; with no prefix it assumes a push from local to remote. On Windows MCP hosts, provide native Windows local paths such as C:\\project or .\\project; the tool converts drive-letter and UNC paths to MSYS2 format before spawning rsync. Do not pre-convert a local path to /c/project because Node performs local filesystem checks using Windows path semantics. Mutates the destination. Setting delete true removes destination files absent from source, which is destructive; dryRun true previews without changing anything. Compression is on by default. Password authentication requires sshpass installed locally. Blocked on readonly or restricted servers. On a server with a transferRoot the local side must be inside that folder. Timeout defaults to 30000 ms.',
+    description: 'Synchronizes files or directories between local and remote using rsync over SSH on the named server. Each of source and destination must carry a local: or remote: prefix and one side must be local and the other remote; with no prefix it assumes a push from local to remote. On Windows MCP hosts, provide native Windows local paths such as C:\\project or .\\project; the tool converts drive-letter and UNC paths to MSYS2 format before spawning rsync. Do not pre-convert a local path to /c/project because Node performs local filesystem checks using Windows path semantics. Mutates the destination. Setting delete true removes destination files absent from source, which is destructive; dryRun true previews without changing anything. Compression is on by default. Password authentication requires sshpass installed locally. Blocked on readonly or restricted servers. On a server with a transferRoot the local side must be inside that folder. A pull copies no symbolic link, and is refused into a folder that holds SSH Manager\'s own files (the home directory, for one) or a link to them. Timeout defaults to 30000 ms.',
     inputSchema: {
       server: z.string().describe('Server name from configuration'),
       source: z.string().describe('Source path with a "local:" or "remote:" prefix. On Windows, use a native local path such as "local:C:\\project" or "local:.\\project"; do not pre-convert it to MSYS2 /c/... syntax.'),
@@ -1131,11 +1164,14 @@ registerToolConditional(
       positional(direction === 'push' ? cleanSource : cleanDest, 'local path');
       positional(direction === 'push' ? cleanDest : cleanSource, 'remote path');
 
-      // Build rsync command
-      let rsyncOptions = ['-avz'];
+      // Build rsync command. A pull is -a without -l: the far side chooses what
+      // it sends, and rsync writes through a link it has just been sent, so out
+      // of the folder checked below.
+      const archive = direction === 'pull' ? '-rptgoD' : '-a';
+      let rsyncOptions = [`${archive}vz`];
 
       if (!compress) {
-        rsyncOptions = ['-av'];
+        rsyncOptions = [`${archive}v`];
       }
 
       if (checksum) {
@@ -1175,6 +1211,9 @@ registerToolConditional(
       } else {
         localPath = syncPolicy ? confineLocalPath(syncPolicy, cleanDest, { direction: 'write', allowRoot: true }) : cleanDest;
         remotePath = cleanSource;
+        // Never over a file this engine obeys (own-files.js). rsync is given the
+        // path that was checked, not the one typed: it may read `..` differently.
+        localPath = await syncTarget(engineFiles(), localPath, { open: syncPolicy ? [syncPolicy.root] : [] });
       }
 
       // Native Windows paths must remain unchanged for fs.existsSync() and
@@ -1355,6 +1394,9 @@ registerToolConditional(
           resultText += `Server: ${serverName}\n`;
           resultText += `Source: ${direction === 'push' ? localPath : remotePath}\n`;
           resultText += `Destination: ${direction === 'push' ? remotePath : localPath}\n`;
+          if (direction === 'pull' && `${output}${errorOutput}`.includes('skipping non-regular file')) {
+            resultText += 'Symbolic links were not copied: a pull creates none on this machine.\n';
+          }
 
           if (stats.filesTransferred > 0) {
             resultText += `Files transferred: ${stats.filesTransferred}\n`;
@@ -1801,7 +1843,7 @@ registerToolConditional(
 registerToolConditional(
   'ssh_session_start',
   {
-    description: 'Opens a new persistent interactive shell on the named configured server and returns a generated session ID. Stateful and side-effecting: it establishes (or reuses pooled) SSH connection and keeps an open shell that preserves working directory, environment, and command history across later ssh_session_send calls, unlike one-shot ssh_execute. The optional name is only a human label. The session stays open and consumes a remote shell until ssh_session_close is called.',
+    description: 'Opens a new persistent shell on the named configured server and returns a generated session ID. The shell is interactive, except on a server whose commands are checked (readonly, restricted or approval), where it has no terminal. Stateful and side-effecting: it establishes (or reuses pooled) SSH connection and keeps an open shell that preserves working directory, environment, and command history across later ssh_session_send calls, unlike one-shot ssh_execute. The optional name is only a human label. The session stays open and consumes a remote shell until ssh_session_close is called.',
     inputSchema: {
       server: z.string().describe('Server name from configuration'),
       name: z.string().optional().describe('Optional session name for identification')
@@ -1824,11 +1866,16 @@ registerToolConditional(
         name: sessionName
       });
 
+      // Said up front, so the caller does not wait on a program that needs one.
+      const terminal = session.terminal
+        ? ''
+        : '\nTerminal: none, because commands are checked on this server. Interactive programs and password prompts do not work here, and a command that reads its input gets none.';
+
       return {
         content: [
           {
             type: 'text',
-            text: `🚀 SSH Session Started\n\nSession ID: ${session.id}\nServer: ${serverName}\nName: ${sessionName}\nState: ${session.state}\nWorking Directory: ${session.context.cwd}\n\nUse ssh_session_send to execute commands in this session.\nUse ssh_session_close to terminate the session.`
+            text: `🚀 SSH Session Started\n\nSession ID: ${session.id}\nServer: ${serverName}\nName: ${sessionName}\nState: ${session.state}\nWorking Directory: ${session.context.cwd}${terminal}\n\nUse ssh_session_send to execute commands in this session.\nUse ssh_session_close to terminate the session.`
           }
         ]
       };
@@ -1861,10 +1908,11 @@ registerToolConditional(
       timeout: z.number().optional().describe('Command timeout in milliseconds (default: 30000)')
     }
   },
-  async ({ session: sessionId, command, timeout = 30000 }) => {
+  async ({ session: sessionId, command: sent, timeout = 30000 }) => {
     // Set once the policy allowed the command, so a failure after that point is
     // audited as well.
     let auditServer = null;
+    let command = sent;
     try {
       const session = getSession(sessionId);
       const currentConfig = await getServerConfig(session.serverName);
@@ -1872,6 +1920,11 @@ registerToolConditional(
         closeSession(sessionId);
         throw new Error('Server configuration changed; start a new session');
       }
+
+      // A terminal turned CRLF into line ends; without one the CR would stay in
+      // the word. Converted here, before the check: from this point on, one
+      // string is checked, shown, run and recorded.
+      if (!session.terminal) command = sent.replace(/\r\n/g, '\n');
 
       // Resolve the session's underlying server to its policy.
       const denied = await applyServerPolicy(session.serverName, 'ssh_session_send', { session: sessionId, command }, command);

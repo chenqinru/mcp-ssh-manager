@@ -8,10 +8,15 @@ import assert from 'assert';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import zlib from 'zlib';
+import { execFileSync } from 'child_process';
+import TOML from '@iarna/toml';
+import dotenv from 'dotenv';
 import { readSheet, writeSheet } from '../src/xlsx.js';
 import { importFile, plan } from '../src/server-import.js';
 import { toCsv, toXlsx, template } from '../src/server-export.js';
+import { ConfigLoader } from '../src/config-loader.js';
 
 let passed = 0;
 function ok(label) { console.log(`\x1b[32m✓\x1b[0m ${passed + 1}. ${label}`); passed++; }
@@ -92,6 +97,77 @@ Include ~/.ssh/conf.d/*
   ok('~/.ssh/config: wildcards skipped, aliases collapsed, ProxyJump and Include handled');
 }
 
+/**
+ * `ssh-manager export` for every format, end to end, on servers whose secrets
+ * come from the two places they live: the encrypted vault and the environment.
+ * The .csv and .xlsx writers never had a secret; the .env and .toml writers
+ * are the loader's own, and wrote all three while the command said it did not.
+ */
+function testCliExportKeepsSecretsOut() {
+  const home = path.join(scratch, 'export-home');
+  fs.mkdirSync(home, { recursive: true });
+  // Nothing of the real machine: no SSH_* variable, a home of its own, no keychain.
+  const base = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('SSH_')));
+  const env = {
+    ...base, HOME: home, USERPROFILE: home,
+    SSH_MANAGER_HOME: path.join(home, '.ssh-manager'), SSH_MANAGER_KEY_SOURCE: 'file',
+  };
+  const secrets = ['vault-password-7', 'vault-phrase-7', 'vault-sudo-7', 'env-password-7', 'env-phrase-7', 'env-sudo-7'];
+
+  const store = new URL('../src/secret-store.js', import.meta.url).href;
+  execFileSync(process.execPath, ['--input-type=module', '-e', `
+    const { SecretStore } = await import(${JSON.stringify(store)});
+    new SecretStore().setServer('vaulted', { host: 'vault.example.com', user: 'deploy',
+      password: 'vault-password-7', passphrase: 'vault-phrase-7', sudoPassword: 'vault-sudo-7' });
+  `], { env, cwd: scratch, stdio: 'pipe' });
+
+  const cli = fileURLToPath(new URL('../cli/ssh-manager.js', import.meta.url));
+  const runExport = file => execFileSync(process.execPath, [cli, 'export', file], {
+    env: {
+      ...env,
+      SSH_SERVER_FROMENV_HOST: 'env.example.com', SSH_SERVER_FROMENV_USER: 'deploy',
+      SSH_SERVER_FROMENV_PASSWORD: 'env-password-7', SSH_SERVER_FROMENV_PASSPHRASE: 'env-phrase-7',
+      SSH_SERVER_FROMENV_SUDO_PASSWORD: 'env-sudo-7',
+    },
+    cwd: scratch, encoding: 'utf8', stdio: 'pipe',
+  });
+
+  for (const extension of ['env', 'toml', 'csv', 'xlsx']) {
+    const file = path.join(scratch, `exported.${extension}`);
+    const said = runExport(file);
+    const text = extension === 'xlsx'
+      ? readSheet(fs.readFileSync(file)).flat().join('\n')
+      : fs.readFileSync(file, 'utf8');
+    for (const secret of secrets) {
+      assert.ok(!text.includes(secret),
+        `the .${extension} export wrote "${secret}" while saying that no password is included`);
+    }
+    for (const host of ['vault.example.com', 'env.example.com']) {
+      assert.ok(text.includes(host), `the .${extension} export must still carry ${host}`);
+    }
+    assert.ok(said.includes('No passwords or passphrases are included.'), `the .${extension} export says what it did`);
+  }
+  ok('ssh-manager export writes no secret in .env, .toml, .csv or .xlsx, from the vault or the environment');
+
+  // The loader's writers keep their own default: the conversion of a .env to
+  // TOML for Codex needs the secrets, and only the CLI export asks to leave them out.
+  const loader = new ConfigLoader();
+  loader.servers.set('x', { host: 'x.example.com', user: 'u', password: 'pw', passphrase: 'ph', sudoPassword: 'su' });
+  const toml = TOML.parse(loader.exportToToml()).ssh_servers.x;
+  const dotEnv = dotenv.parse(loader.exportToEnv());
+  assert.deepStrictEqual([toml.password, toml.passphrase, toml.sudo_password], ['pw', 'ph', 'su']);
+  assert.deepStrictEqual([dotEnv.SSH_SERVER_X_PASSWORD, dotEnv.SSH_SERVER_X_PASSPHRASE, dotEnv.SSH_SERVER_X_SUDO_PASSWORD],
+    ['pw', 'ph', 'su']);
+  const bare = TOML.parse(loader.exportToToml({ includeSecrets: false })).ssh_servers.x;
+  assert.ok(!('password' in bare) && !('passphrase' in bare) && !('sudo_password' in bare),
+    'without secrets the TOML holds none of the three');
+  assert.strictEqual(bare.host, 'x.example.com', 'and it still holds the server');
+  const bareEnv = dotenv.parse(loader.exportToEnv({ includeSecrets: false }));
+  assert.ok(!('SSH_SERVER_X_PASSWORD' in bareEnv) && !('SSH_SERVER_X_PASSPHRASE' in bareEnv)
+    && !('SSH_SERVER_X_SUDO_PASSWORD' in bareEnv), 'without secrets the .env holds none of the three');
+  ok('the loader still writes secrets by default, and leaves them out when asked');
+}
+
 function testFileZillaKeepsOnlySftp() {
   const file = write('sitemanager.xml', `<?xml version="1.0"?>
 <FileZilla3><Servers>
@@ -105,6 +181,70 @@ function testFileZillaKeepsOnlySftp() {
     'an FTP site is not an SSH server and must not be imported as one');
   assert.ok(warnings.some(w => w.includes('oldftp')), 'and the skip is reported');
   ok('FileZilla: SFTP entries only, FTP reported and skipped');
+}
+
+/** A site manager holding one SFTP site called "web", with these elements added to it. */
+const siteManager = elements => write('sitemanager.xml', `<?xml version="1.0" encoding="UTF-8"?>
+<FileZilla3 version="3.71.0" platform="*nix"><Servers>
+<Server><Host>sftp.example.com</Host><Port>22</Port><Protocol>1</Protocol>
+<User>deploy</User><Name>web</Name>${elements}</Server>
+</Servers></FileZilla3>`);
+
+function testFileZillaRemoteDir() {
+  const read = {
+    '1 0 3 var 3 www 4 html': '/var/www/html',
+    '1 0': '/',
+    // Type 0 was "default" in old versions; 9 is Cygwin.
+    '0 0 3 var': '/var',
+    '9 0 8 cygdrive 1 c': '/cygdrive/c',
+    // Only the lengths tell these names from the numbers around them.
+    '1 0 4 home 7 my site 4 2024 5 3 var': '/home/my site/2024/3 var',
+    '1 0 4 www  3  a ': '/www / a ',
+    // The lengths count characters after the XML entities are read, not bytes.
+    '1 0 3 R&amp;D 4 it&apos;s 3 &lt;a&#62;': '/R&D/it\'s/<a>',
+    '1 0 1 웹 3 사이트': '/웹/사이트',
+    // An emoji is one character to FileZilla on Linux and macOS, two on Windows.
+    '1 0 3 a😀b 3 www': '/a😀b/www',
+    '1 0 4 a😀b 3 www': '/a😀b/www',
+    // Written by hand rather than by FileZilla.
+    ' /var/www ': '/var/www',
+    '~/site': '~/site',
+    '': undefined,
+  };
+  for (const [written, expected] of Object.entries(read)) {
+    const { servers, warnings } = importFile(siteManager(`<RemoteDir>${written}</RemoteDir>`));
+    assert.strictEqual(servers[0].defaultDir, expected, `RemoteDir "${written}"`);
+    assert.deepStrictEqual(warnings, [], `RemoteDir "${written}"`);
+  }
+  ok('FileZilla: the remote directory is read as the path it stands for');
+}
+
+function testFileZillaUnreadableRemoteDir() {
+  for (const written of [
+    '3 0 2 C: 7 inetpub', '2 5 DKA0: 3 WWW', '4 0 3 WWW', '11 0 3 var', // not Unix paths
+    '1 1 / 3 var', // a prefix, which a Unix path does not have
+    '1 0 3 var 4 ww', '1 0 3 var 3', '1 0 3', '1', // cut short
+    '1 0 3 var 2 www', '1 0 4 var 3 www', '1 0 0  3 var', '1 0 var www', // lengths that do not fit
+    '1 0 3 &#9999999;ab', // no such character
+    // Two emoji, then either "1 a" (Windows) or the end of the first name and "a" (elsewhere).
+    '1 0 4 😀😀 3 1 a',
+  ]) {
+    const { servers, warnings } = importFile(siteManager(`<RemoteDir>${written}</RemoteDir>`));
+    assert.deepStrictEqual(servers, [{ name: 'web', host: 'sftp.example.com', user: 'deploy' }],
+      `the server is kept, without a directory made up from "${written}"`);
+    assert.strictEqual(warnings.length, 1, `"${written}" is reported once`);
+    assert.ok(warnings[0].includes('"web"') && warnings[0].includes(written), warnings[0]);
+  }
+  ok('FileZilla: a remote directory that is not a Unix path is reported, not guessed');
+}
+
+function testFileZillaBookmarkIsNotTheSite() {
+  const bookmark = '<Bookmark><Name>logs</Name><RemoteDir>1 0 3 var 3 log</RemoteDir></Bookmark>';
+  assert.strictEqual(importFile(siteManager(bookmark)).servers[0].defaultDir, undefined,
+    'a site without a directory of its own does not take one from a bookmark');
+  assert.strictEqual(
+    importFile(siteManager(`${bookmark}<RemoteDir>1 0 3 srv</RemoteDir>${bookmark}`)).servers[0].defaultDir, '/srv');
+  ok('FileZilla: the directory of a bookmark is not the directory of the site');
 }
 
 function testPuttyWarnsAboutPpk() {
@@ -312,10 +452,14 @@ function main() {
     testCsv();
     testSshConfig();
     testFileZillaKeepsOnlySftp();
+    testFileZillaRemoteDir();
+    testFileZillaUnreadableRemoteDir();
+    testFileZillaBookmarkIsNotTheSite();
     testPuttyWarnsAboutPpk();
     testTermiusAndMobaXterm();
     testHostShorthands();
     testNoSecretEverLeaves();
+    testCliExportKeepsSecretsOut();
     testImportIsAdditive();
     testOversizedArchiveIsRefused();
     testStyledEmptyCellKeepsItsNeighbour();

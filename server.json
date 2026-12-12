@@ -6,12 +6,12 @@
     "url": "https://github.com/chenqinru/mcp-ssh-manager",
     "source": "github"
   },
-  "version": "4.4.7-tssh.1",
+  "version": "4.4.11-tssh.1",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "mcp-ssh-manager",
-      "version": "4.4.7-tssh.1",
+      "version": "4.4.11-tssh.1",
       "transport": {
         "type": "stdio"
       },

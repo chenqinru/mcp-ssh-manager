@@ -5,7 +5,134 @@ All notable changes to MCP SSH Manager will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [4.4.11] - 2026-12-11
+
+**A security fix: `ssh-manager export` no longer writes passwords, key passphrases or sudo passwords.** If you ever ran it
+to a `.env` or `.toml` file, that file holds them: delete it, and change the passwords if it was shared, committed or
+synced. Details in [GHSA-pvxm-ghmq-49mq](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-pvxm-ghmq-49mq).
+
+### Security
+
+- **An export no longer carries a secret** ([GHSA-pvxm-ghmq-49mq](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-pvxm-ghmq-49mq),
+  reported by @agerescue). `ssh-manager export servers.env` and `servers.toml` wrote each server's password, key passphrase and
+  sudo password in clear, the ones held in the encrypted vault included (the loader decrypts them), into a file created readable by
+  every user of the machine (mode 0644 under the usual umask), while the command, its help and this README said that no password
+  is included. The `.csv` and `.xlsx` exports never held a secret. `.env` and `.toml` now leave the three out, and a test runs the
+  command for all four formats on a server from the vault and one from the environment. Affects every release from 4.0.0, which
+  added the command.
+
+### Changed
+
+- **A `.env` or `.toml` export no longer round-trips a password.** A server whose password you want to keep belongs in the vault:
+  `ssh-manager vault import` moves the passwords of a `.env`, and `ssh-manager vault add <name>` sets one. The engine reads the
+  vault whichever client starts it, Codex included. The loader's own writers keep writing secrets by default, which the
+  conversion of a `.env` to TOML needs.
+
+### Fixed
+
+- **The FileZilla import reads a site's remote directory as the path it stands for** (#211, by @agerescue). FileZilla writes
+  `/var/www/html` as `1 0 3 var 3 www 4 html`; the importer stored `3 var 3 www 4 html`, so `ssh_execute` without `cwd` ran
+  `cd -- '3 var 3 www 4 html'` and failed. The names are now read by their lengths, as FileZilla's own code does. A value that is not
+  a Unix path, or whose lengths do not fit, is reported in the import notes and the server is imported without a default directory.
+  A bookmark's directory is no longer taken for its site's. Servers already imported keep the directory they have: edit it.
+
+## [4.4.10] - 2026-12-08
+
+**Two security fixes: `readonly`, `restricted` and approval `destructive` now judge a command as the shell will run
+it, in a persistent session too.** One change you may notice: on a server with `readonly`, `restricted` or approval, a
+session has no terminal. Details in [GHSA-m8j2-5c59-g666](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-m8j2-5c59-g666)
+and [GHSA-m78v-cj8x-vppq](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-m78v-cj8x-vppq).
+
+### Security
+
+- **A command sent into a session now runs as it was checked** ([GHSA-m8j2-5c59-g666](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-m8j2-5c59-g666),
+  reported by @hgrgr). `ssh_session_send` typed into an interactive shell behind a terminal, and both could change a line after
+  `readonly`, `restricted` or the approval card had read it: the shell's history expansion (`!…`) rebuilt a command from pieces
+  of the same line or an earlier one, and the terminal acted on control characters, so that Ctrl-U erased the allowed start of a
+  line. On a server with `readonly`, `restricted` or approval, a session now opens a shell without a terminal and hands it each
+  command as one quoted string. History expansion and the history list are switched off, a control character other than tab and
+  newline is refused, and nothing a command starts can read the commands sent after it. Affects every release from 3.5.0 to 4.4.9.
+- **A command is judged by what the shell makes of it** ([GHSA-m78v-cj8x-vppq](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-m78v-cj8x-vppq)).
+  Approval `destructive` looked for its commands in the text as typed, so a quote, a backslash or a line cut by a backslash
+  inside a name ran a listed command with nobody asked. `readonly` and `restricted` missed some spellings too: a redirection
+  in the middle of a command (`systemctl 2>/dev/null stop nginx`), a quoted argument (`systemctl "stop" nginx`), a `$(…)` cut
+  over two lines, and, in `readonly`, a command after a here-document or `$'…'` holding a quote. All three now read the same
+  forms. This remains a guard rail: variables, interpreters, globs and quoting tricks nested in one another are out of its
+  reach. Affects every release up to 4.4.9.
+- **`readonly` reads what a redirection writes to.** The target of `>` was skipped as one word, so
+  `echo ok > $(command)` ran the command unchecked, a quoted target holding a blank hid the rest of the line, and
+  `echo x > "/etc/passwd"` passed where the unquoted form was refused. `(r{m,} x)`, a brace expansion inside a group,
+  and `{systemctl,stop,nginx}` passed too.
+- **A long line no longer holds the server up.** Some built-in patterns took quadratic time on a line repeating their first
+  word, and one brace check did on a long run of dots. A line with more to read, or nested deeper, than is followed is now
+  asked about by approval and refused by `readonly` and `restricted`.
+- **`readonly` and `restricted` refuse a lone carriage return** in every command: PowerShell, on Windows targets, reads it as the
+  start of another command.
+
+### Changed
+
+- **Approval `destructive` may ask more often.** A line the reader could misread (a here-document, `$'…'`, `${…}` with an
+  operator, a substitution beside a `#` or a `case`) is also read word by word, so a listed word inside a string of such a
+  line can be matched. `readonly` and `restricted` deny patterns read it the same way, and `restricted` refuses a backslash
+  and a newline inside a word or an operator (after a space, the usual way to cut a long command, nothing changes).
+- **Sessions on a `readonly`, `restricted` or approval server have no terminal.** Full-screen programs, password prompts,
+  `docker exec -it` and a shell opened on its own do not work there, a command that reads its input gets none, and `.bashrc`
+  and `.zshrc` are not read (the login profile is). `ssh_session_start` says when it opened such a session. Other servers,
+  those with only an audit log included, are unchanged.
+
+## [4.4.9] - 2026-12-07
+
+**A security fix: a transfer can no longer rewrite SSH Manager's own settings, and a server can no longer write
+outside the folder you pull into.** One change you may notice: an `ssh_sync` pull no longer copies symbolic links.
+Details in [GHSA-m2v5-gmvh-fr4g](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-m2v5-gmvh-fr4g) and
+[GHSA-6hxv-f7w2-f858](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-6hxv-f7w2-f858).
+
+### Security
+
+- **A transfer no longer writes SSH Manager's own files.** On an `unrestricted` server with no `TRANSFER_ROOT`,
+  `ssh_download` wrote any local path, and approval `destructive` does not ask before a download. An agent could put a
+  file of its choosing on the server and download it over `vault.json`, which removed the approval, or over `hooks.json`
+  or `.env`, which ran a command on your machine. A `readonly` or `restricted` server whose `TRANSFER_ROOT` contained the
+  manager folder allowed the same. `ssh_download` and an `ssh_sync` pull now refuse these files in every mode. Affects
+  every release from 3.0.0 (the vault exists from 4.0.0).
+- **A server can no longer plant a link and write through it.** rsync creates a symbolic link it is sent, then writes
+  the files that follow through it. A compromised server could therefore reach any file of yours from an `ssh_sync` pull,
+  whatever destination you approved and whatever the `TRANSFER_ROOT`. Seen with the `rsync` macOS ships (openrsync);
+  GNU rsync 3.2.8 refused the same list, and other GNU versions were not tested. Affects every release from 3.0.0.
+
+### Changed
+
+- **An `ssh_sync` pull no longer copies symbolic links.** The other files arrive, and the reply says that links were
+  left. A push is unchanged.
+- **An `ssh_sync` pull is refused into a folder that holds files of SSH Manager**, your home directory for one, or a
+  link that leads to them or above them. Name a subfolder.
+
+## [4.4.8] - 2026-12-07
+
+**A security fix: the command you approve is the command that runs, and `readonly` or `restricted` no longer lets
+a tunnel open a port other machines can reach.** Both are in [GHSA-hv62-w4vq-89rp](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-hv62-w4vq-89rp),
+reported by @ucsurf.
+
+### Security
+
+- **An alias rewritten while an approval is open can no longer change what runs.** `ssh_execute` expanded the alias twice: once
+  for the policy and the approval, and again, from the alias file as it was by then, to run it. `ssh_command_alias` needs no
+  approval, so an agent could start `ssh_execute status`, have you approve `printf benign`, and rewrite `status` in a second call
+  before you answered: the server ran the new command, and under `restricted` mode it never met your allow patterns. The alias is
+  now expanded once, and policy, approval and execution all see that one command. Affects every release from 4.0.0; the window
+  is the time between the check and the run, which stays open as long as an approval waits for you.
+- **`readonly` and `restricted` keep `ssh_tunnel_create` on this machine.** A tunnel was never gated: on a `readonly` server an agent
+  could open a SOCKS proxy or a forward that listens on `0.0.0.0`, or a remote forward that opens a port on the server, with no
+  question asked. These two modes now refuse a tunnel whose `localHost` is not loopback (`127.0.0.1`, any `127.x.x.x`, `::1`,
+  `localhost`) and every remote forward. A local forward or a SOCKS proxy on loopback, which is how a database or an internal page
+  is reached, works as before. Affects every release with `readonly` mode, from 3.5.0 (remote forwards exist from 4.2.0).
+
+### Changed
+
+- **Approval `destructive` now asks before a tunnel is opened.** `ssh_tunnel_create` joins the actions that interrupt you under
+  `destructive`; listing and closing tunnels never do. Servers with approval `never` (the default) are unchanged.
+- **The audit log records the command after alias expansion.** A line for `ssh_execute status` now holds what `status` stands for,
+  as the approval request already did.
 
 ## [4.4.7] - 2026-12-03
 

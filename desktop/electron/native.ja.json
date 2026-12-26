@@ -60,5 +60,8 @@
   "Cancel": "キャンセル",
   "Restarting to update…": "更新のため再起動中…",
   "Downloading update ({{v0}}%)": "更新をダウンロード中（{{v0}}%）",
-  "Download update": "更新をダウンロード"
+  "Download update": "更新をダウンロード",
+  "Remote engine: {{v0}}": "リモートエンジン: {{v0}}",
+  "Remote engine: {{v0}} (reconnecting…)": "リモートエンジン: {{v0}}（再接続中…）",
+  "The file could not be downloaded": "ファイルをダウンロードできませんでした"
 }

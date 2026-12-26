@@ -60,5 +60,8 @@
   "Cancel": "取消",
   "Restarting to update…": "正在重启以安装更新…",
   "Downloading update ({{v0}}%)": "正在下载更新（{{v0}}%）",
-  "Download update": "下载更新"
+  "Download update": "下载更新",
+  "Remote engine: {{v0}}": "远程引擎：{{v0}}",
+  "Remote engine: {{v0}} (reconnecting…)": "远程引擎：{{v0}}（正在重新连接…）",
+  "The file could not be downloaded": "无法下载该文件"
 }

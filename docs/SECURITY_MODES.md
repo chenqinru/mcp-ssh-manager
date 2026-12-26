@@ -57,6 +57,18 @@ fewer commands than the shell ran
 `readonly` mode also checks the commands inside `$(…)` and backticks against its
 built-in list.
 
+Since 4.4.14 `readonly` also reads **where a redirection writes**, from the line and
+not as typed ([GHSA-j939-75j9-hm29](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-j939-75j9-hm29)).
+A redirection may write only to `/dev/null`, `/dev/stdout`, `/dev/stderr` or a plain
+path below `/tmp/`: letters, digits and `. _ + @ % = , : -`, with no `..` segment. A
+relative name (`> out.txt`), `~/…`, `/tmp/../…`, a path that only starts like
+`/tmp` (`/tmpevil/x`) and a target written with an expansion, a glob or a brace
+(`/tmp/$USER.log`, `/tmp/*`) are refused; `$$`, the process number, is allowed.
+`2>&1`, `>&2`, `<` and `<<<` write nothing and run as before. Up to 4.4.13 only an
+absolute path outside `/tmp` was refused, as typed. A symbolic link already below
+`/tmp` is not resolved, and the commands that write a file without a redirection
+(`cp`, `touch`, `sed -i`, `install`, `ln`) were never in the list of `readonly`.
+
 ### What the shell does to a command before it runs it
 
 A shell does not run the text it was given: it removes quotes and backslashes, joins
@@ -72,6 +84,18 @@ makes of it: with quotes, backslashes and line continuations removed, with every
 variable read as unset and as holding blanks, with `${x:-word}` read as its word,
 with brace expansions carried out, and, for the name of the command, without its
 directory (`/usr/bin/rm`). `ALLOW_PATTERNS` are still matched on the text as typed.
+
+Since 4.4.13 the reading also follows what the line itself sets
+([GHSA-fvqx-3723-q9wg](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-fvqx-3723-q9wg)). A
+parameter given a plain word by `NAME=word`, `export`, `declare`, `for NAME in words` or `set -- words` is read as that
+word wherever the line uses it: `v=clean; git $v -fd` is `git clean -fd`. A parameter filled by `read`, `getopts`,
+`mapfile`, a substitution (`v=$(…)`), a glob, or the arguments of a function defined on the line holds a word nobody can
+know: `readonly` and `restricted` refuse it where it stands as the command, as what a launcher starts (`env $v`), as the
+script of `sh -c` or `eval`, or as the first word after `git`, `docker`, `systemctl`, `service`, `apt`, `yum`, `dnf`,
+`pip` or `npm` (`git $v`). Elsewhere it is fine: `for f in *.log; do tail -n 1 "$f"; done` and
+`while read l; do echo "$l"; done` run. The script of `sh -c`, `bash -c` and `eval` is read as a line of its own, to a depth
+of four, and the options between a program and its verb (`git -C dir reset --hard`, `apt-get -y install`,
+`docker -H host stop`) are read.
 
 `restricted` mode refuses what a line can use to spell a name on purpose, because
 no reading can follow it: `$_` (the last argument of the command before it:
@@ -125,6 +149,16 @@ Since then:
 - a line with more to read than is followed (some 4 MB of readings, or 32
   substitutions inside one another) is asked about by approval and refused by the
   two modes.
+
+### Windows servers
+
+The modes read a command as a Linux shell would, and a `windows` server runs it in PowerShell or `cmd.exe`. Since
+4.4.16, on a `windows` server in `readonly`, `restricted` or with approval, these are refused: a command with a
+typographic quote or a backslash before a quote; `ssh_db_query`; and, for the other tools that build a command line,
+a value holding anything but letters, digits, spaces and `_ . , : ; + = @ # ~ - / \ * ? [ ] ( ) { }`, or a word
+starting with `-` ([GHSA-5cpg-vc9p-rf7p](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-5cpg-vc9p-rf7p)). This closes known spellings, it does not make the reading a PowerShell one: anchor
+`restricted` patterns at both ends, and give the SSH account only the rights it needs. The built-in `readonly` list
+names Unix commands: `Remove-Item` or `del` are not on it.
 
 ### Sessions: the line that was checked is the line that runs
 
@@ -249,7 +283,8 @@ nothing is filtered out:
 - it is refused into a folder from which a symbolic link, direct or through linked
   folders, leads to one of them or to a folder above them, and into one holding a folder
   that can be written but not listed;
-- a pull copies no symbolic link: rsync would write through a link it had just been sent.
+- a pull copies no symbolic link, from `ssh_sync` or from `ssh-manager sync pull` in the terminal: rsync would write
+  through a link it had just been sent.
 
 This is not a sandbox for the rest of your machine. A server in `unrestricted` mode with
 no `TRANSFER_ROOT` can still write your shell start-up files, `~/.ssh`, other programs of
@@ -360,10 +395,39 @@ own files, see above):
 `ssh_list_servers`, `ssh_download`, `ssh_tail`, `ssh_monitor`, `ssh_history`,
 `ssh_health_check`, `ssh_service_status`, `ssh_db_list`, `ssh_db_query`
 (one SELECT run in a read-only transaction; for MongoDB a filter document,
-never code), `ssh_backup_list`, `ssh_session_start`,
+never code: the operators that run JavaScript on the server, `$where`, `$function` and
+`$accumulator`, are refused however the key is spelled, and since 4.4.15 a quoted key
+carries no escape sequence except a backslash before a quote or a backslash,
+[GHSA-mpp8-4j3q-mc28](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-mpp8-4j3q-mc28);
+see also [what the database account may do](#what-a-query-can-reach)), `ssh_backup_list`, `ssh_session_start`,
 `ssh_session_list`, `ssh_session_close`, `ssh_connection_status`,
 `ssh_tunnel_list`, `ssh_tunnel_close`, `ssh_group_manage`, `ssh_command_alias`, `ssh_alias`,
 `ssh_hooks`, `ssh_profile`.
+
+### What a query can reach
+
+`ssh_db_query` accepts one `SELECT`, refuses the functions known to read or write outside the database or to act on
+the server, and runs the query in a read-only transaction. That stops an accident and the known ways around it. It is
+a list, and a list cannot know the functions an extension or an administrator adds: a `SELECT` may call any function
+the database account may execute.
+
+The boundary to rely on is that account. Give the tool a role made for reading:
+
+```sql
+-- PostgreSQL
+CREATE ROLE agent_read LOGIN PASSWORD '…';
+GRANT CONNECT ON DATABASE app TO agent_read;
+GRANT USAGE ON SCHEMA public TO agent_read;
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO agent_read;
+```
+
+Not a superuser, no `REPLICATION` attribute, not a member of `pg_read_server_files`, `pg_write_server_files`,
+`pg_execute_server_program` or `pg_signal_backend`. In MySQL and MariaDB, grant `SELECT` on the databases it reads and
+never `FILE` or `SUPER`.
+
+On PostgreSQL, a function that runs a query given as text (`crosstab`, `connectby`, `query_to_xml`, `ts_stat`,
+`ts_rewrite`, `xpath_table`) is accepted only when each argument is a plain literal, so that the text it runs is
+checked too. Before 4.5.1 it was not ([GHSA-f7v3-cqp6-jrxw](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-f7v3-cqp6-jrxw)).
 
 ## Limitations
 
@@ -379,8 +443,9 @@ never code), `ssh_backup_list`, `ssh_session_start`,
   allowed interpreter (`^python`, `^bash`, `^sh`) allows everything.
 - **A deny pattern cannot follow what only the remote machine knows.** A glob
   (`find -exec /bin/r? {} +` runs `rm`), the value of a variable the line does not
-  set, and the text an interpreter runs (`sh -c`, `python -c`, `awk 'BEGIN{system(…)}'`)
-  are out of its reach. So is anything an allowed command can start: `find -exec`,
+  set (`git $RESET --hard` with `RESET` set on the server), and the text an interpreter
+  runs (`python -c`, `awk 'BEGIN{system(…)}'`; the script of `sh -c` and `eval` is read
+  since 4.4.13) are out of its reach. So is anything an allowed command can start: `find -exec`,
   `xargs`, `env`, `nice`, `timeout`, `sed`, `awk`, `tar`, `git`, `make`, an editor.
   **If an allow pattern admits one of them, a deny pattern is a guard rail, not a
   boundary:** allow it only with the arguments you mean (`^find [^ ]+ -name [^ ]+$`),

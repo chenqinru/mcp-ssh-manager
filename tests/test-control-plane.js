@@ -20,6 +20,7 @@ import { streamSocketPath } from '../src/live-stream.js';
 import net from 'net';
 import { once } from 'node:events';
 import ssh2 from 'ssh2';
+import { ed25519Pair } from './helpers/ssh2-keys.js';
 
 let passed = 0;
 function ok(label) { console.log(`\x1b[32m✓\x1b[0m ${passed + 1}. ${label}`); passed++; }
@@ -453,7 +454,7 @@ async function testHealthProbe() {
   const requests = new Set();
   let active = 0;
   let peak = 0;
-  const hostKey = ssh2.utils.generateKeyPairSync('ed25519').private;
+  const hostKey = ed25519Pair().private;
   const connections = new Set();
   const sshd = new ssh2.Server({ hostKeys: [hostKey] }, client => {
     connections.add(client);

@@ -60,5 +60,8 @@
   "Cancel": "Annuler",
   "Restarting to update…": "Redémarrage pour la mise à jour…",
   "Downloading update ({{v0}}%)": "Téléchargement de la mise à jour ({{v0}} %)",
-  "Download update": "Télécharger la mise à jour"
+  "Download update": "Télécharger la mise à jour",
+  "Remote engine: {{v0}}": "Moteur distant : {{v0}}",
+  "Remote engine: {{v0}} (reconnecting…)": "Moteur distant : {{v0}} (reconnexion…)",
+  "The file could not be downloaded": "Le fichier n’a pas pu être téléchargé"
 }

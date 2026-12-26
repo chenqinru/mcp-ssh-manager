@@ -43,7 +43,11 @@ async function post<T>(path: string, body?: unknown, params?: Record<string, str
     body: body === undefined ? undefined : JSON.stringify(body),
     signal,
   });
-  if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error ?? response.statusText);
+  if (!response.ok) {
+    const answer = await response.json().catch(() => ({}));
+    // `code`, where the control plane gives one, tells failures apart without reading a sentence.
+    throw Object.assign(new Error(answer.error ?? response.statusText), { code: answer.code as string | undefined });
+  }
   return response.json() as Promise<T>;
 }
 
@@ -857,7 +861,47 @@ export const appUpdate = {
   install: () => post<{ ok: true; restarting: true }>('/api/app-update/install'),
 };
 
-export const api = { servers, groups, commands, thresholds, history, migration, files, local, transfers, shells, ssh, health, state, hostKeys, desktop, agents, appUpdate };
+/** An engine on another machine, followed by the desktop application over SSH. */
+export interface RemoteEngine {
+  status: 'disconnected' | 'connecting' | 'connected' | 'reconnecting';
+  server?: string;
+  /** Requests waiting for a decision over there. */
+  waiting: number;
+  /** Why it is not connected, when nobody asked for that; or what became of a pairing. */
+  code?: string;
+  error?: string;
+  /** The engine this application is paired with. Not `fixedPort`: it comes back on another port. */
+  paired?: { server: string; port: number; fixedPort: boolean };
+}
+
+export const remoteEngine = {
+  /** null outside the desktop application, where /api/remote-engine is a 404. */
+  status: async (): Promise<RemoteEngine | null> => {
+    const response = await fetch(url('/api/remote-engine'));
+    if (response.status === 404) return null;
+    if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error ?? response.statusText);
+    return response.json() as Promise<RemoteEngine>;
+  },
+  connect: (server: string, link: string, remember: boolean) =>
+    post<RemoteEngine>('/api/remote-engine/connect', { server, link, remember }),
+  resume: () => post<RemoteEngine>('/api/remote-engine/resume', {}),
+  forget: () => post<RemoteEngine>('/api/remote-engine/forget', {}),
+  disconnect: () => post<RemoteEngine>('/api/remote-engine/disconnect', {}),
+  open: () => post<RemoteEngine>('/api/remote-engine/open', {}),
+};
+
+/** An application that follows this engine from another machine. */
+export interface PairedApp { id: string; name: string; pairedAt: string; connected: boolean }
+
+export const pairings = {
+  list: async () => (await get<{ pairings: PairedApp[] }>('/api/pairings')).pairings,
+  remove: async (id: string) => {
+    const response = await fetch(url('/api/pairings', { id }), { method: 'DELETE' });
+    if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error ?? response.statusText);
+  },
+};
+
+export const api = { servers, groups, commands, thresholds, history, migration, files, local, transfers, shells, ssh, health, state, hostKeys, desktop, agents, appUpdate, remoteEngine, pairings };
 export type Api = typeof api;
 
 export interface VaultStatus {

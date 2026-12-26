@@ -32,6 +32,7 @@ const VAULT_VERSION = 1;
 const ALGORITHM = 'aes-256-gcm';
 const KEY_BYTES = 32;
 const IV_BYTES = 12;
+const TAG_BYTES = 16;
 
 // Keychain coordinates. One service name per platform tool, one account.
 const KEYCHAIN_SERVICE = 'mcp-ssh-manager';
@@ -265,8 +266,15 @@ export function decryptValue(encoded, key) {
     throw new Error('Malformed encrypted value');
   }
   const [, iv, tag, ciphertext] = parts;
-  const decipher = crypto.createDecipheriv(ALGORITHM, key, Buffer.from(iv, 'base64'));
-  decipher.setAuthTag(Buffer.from(tag, 'base64'));
+  // Node before 26 takes a GCM tag of 4 to 15 bytes unless it is told the length
+  // (DEP0182), which would cut the check on a modified value from 128 to 32 bits.
+  // encryptValue always writes 16.
+  const tagBytes = Buffer.from(tag, 'base64');
+  if (tagBytes.length !== TAG_BYTES) {
+    throw new Error('Malformed encrypted value');
+  }
+  const decipher = crypto.createDecipheriv(ALGORITHM, key, Buffer.from(iv, 'base64'), { authTagLength: TAG_BYTES });
+  decipher.setAuthTag(tagBytes);
   return Buffer.concat([
     decipher.update(Buffer.from(ciphertext, 'base64')),
     decipher.final()
@@ -545,6 +553,31 @@ export class SecretStore {
       this.unlock();
       return decrypt();
     }
+  }
+
+  /**
+   * Encrypt a value kept in another file of the manager's folder, under the vault's key.
+   * @param {string} text
+   */
+  seal(text) {
+    // As when a first secret is added: with nothing to try it on, a cached key may be an old one.
+    if (!this.#vaultHoldsSecrets()) this.key = null;
+    this.unlock();
+    return encryptValue(text, /** @type {Buffer} */ (this.key));
+  }
+
+  /**
+   * Reading never makes a key, even for a vault that holds no secret: a new one would take the place
+   * of the one that sealed this, when that one could only not be read this time.
+   * @param {string} sealed - What seal() gave
+   */
+  open(sealed) {
+    if (this.key) return decryptValue(sealed, this.key);
+    const { key, source } = resolveMasterKey({ create: false });
+    const text = decryptValue(sealed, key);
+    // Kept, so that the keychain is not asked at each connection.
+    if (!this.#vaultHoldsSecrets()) Object.assign(this, { key, keySource: source });
+    return text;
   }
 
   /** Restore an already decrypted recovery file in one atomic replacement.

@@ -66,6 +66,17 @@ export const COMMAND_BEARING_TOOLS = new Set([
 // `./bin/rm` behind `find -exec`, are `rm`). They are the folders programs live
 // in; a directory of any other name is not read as one, or `cat /etc/pam.d/su`
 // would be a `su`.
+// A program's verb can be preceded by options, and an option can take the next word as its
+// value: `git -C dir reset --hard`, `apt-get -y install x`, `docker -H host stop x`,
+// `systemctl --user stop x`. Up to six are read; the value is a word that is no option.
+const OPTIONS = String.raw`(?:\s+-[^\s;&|<>]+(?:\s+[^\s;&|<>-][^\s;&|<>]*)?){0,6}`;
+/** Where a command name can start: the line, a separator, or the folder programs live in. */
+const AT_A_NAME = String.raw`(^|[\s;&|]|\/s?bin\/)`;
+/** `name`, then its options, then what must follow them. */
+const program = (name, rest) => new RegExp(`${AT_A_NAME}${name}${OPTIONS}\\s+${rest}`);
+const DOCKER_OBJECTS = '(?:container|image|volume|network|builder|buildx|service|stack|swarm|secret|config|node|plugin|context|trust|manifest)';
+const COMPOSE_STOPS = '(?:down|rm|stop|kill|restart|pause|unpause)';
+
 const READONLY_DENY_REGEX = [
   /(^|[\s;&|]|\/s?bin\/)rm(\s|$)/,
   /(^|[\s;&|]|\/s?bin\/)rmdir(\s|$)/,
@@ -85,22 +96,49 @@ const READONLY_DENY_REGEX = [
   /(^|[\s;&|]|\/s?bin\/)reboot(\s|$)/,
   /(^|[\s;&|]|\/s?bin\/)halt(\s|$)/,
   /(^|[\s;&|]|\/s?bin\/)poweroff(\s|$)/,
-  /(^|[\s;&|]|\/s?bin\/)systemctl\s+(restart|stop|reload|start|enable|disable|mask)/,
+  program('systemctl', '(restart|stop|reload|start|enable|disable|mask)'),
   /(^|[\s;&|]|\/s?bin\/)service\s+\S+\s+(restart|stop|reload|start)/,
-  /(^|[\s;&|]|\/s?bin\/)docker\s+(rm|stop|restart|kill|prune|system)/,
-  /(^|[\s;&|]|\/s?bin\/)apt(-get)?\s+(install|remove|purge|upgrade|update)/,
-  /(^|[\s;&|]|\/s?bin\/)yum\s+(install|remove|update|upgrade)/,
-  /(^|[\s;&|]|\/s?bin\/)dnf\s+(install|remove|update|upgrade)/,
-  /(^|[\s;&|]|\/s?bin\/)pip\s+(install|uninstall)/,
-  /(^|[\s;&|]|\/s?bin\/)npm\s+(install|uninstall|publish)/,
-  /(^|[\s;&|]|\/s?bin\/)git\s+(reset\s+--hard|push\s+(?!\s)(?:(?![\s;&|]git\s+push\s).)*?--force|clean\s+-fd?)/,
-  />\s*\/(?!dev\/null|dev\/stdout|dev\/stderr|tmp)/, // redirect to non-tmp/non-devnull file
+  // `docker container stop x` is `docker stop x`, and `docker compose down` stops them all (GHSA-fvqx-3723-q9wg).
+  program('docker', '(rm|stop|restart|kill|prune|system)'),
+  program('docker', `${DOCKER_OBJECTS}\\s+(?:rm|remove|stop|restart|kill|prune|pause|unpause|leave|disable)`),
+  program('docker', `compose${OPTIONS}\\s+${COMPOSE_STOPS}`),
+  program('docker-compose', COMPOSE_STOPS),
+  program('apt(-get)?', '(install|remove|purge|upgrade|update)'),
+  program('yum', '(install|remove|update|upgrade)'),
+  program('dnf', '(install|remove|update|upgrade)'),
+  program('pip3?', '(install|uninstall)'),
+  program('npm', '(install|uninstall|publish)'),
+  // `git reset --hard`, `git push --force` (or -f) and `git clean` with its force option, in any order of the
+  // options (`clean -df`, `clean -d -f`, `clean --force`).
+  program('git', String.raw`(reset(?:\s+[^\s;&|<>]+){0,6}?\s+--hard|push\s+(?!\s)(?:(?![\s;&|]git\s+push\s).)*?(?:--force|(?<=\s)-[A-Za-z]*f[A-Za-z]*(?=\s|$))|clean(?:\s+-[^\s;&|<>]*)*?\s+-{1,2}[A-Za-z-]*f[A-Za-z-]*(?=[\s;&|]|$))`),
+  // `>|` overrides noclobber and `>&file` writes both streams to a file: `>` and a `|` or `&` before the path.
+  />[|&]?\s*\/(?!dev\/null|dev\/stdout|dev\/stderr|tmp)/, // redirect to non-tmp/non-devnull file
   />>\s*\/(?!dev\/null|tmp)/,                          // append-redirect to non-tmp file
   /\|\s*sh(\s|$)/,
   /\|\s*bash(\s|$)/,
   /curl\s+(?!\s)(?:(?!curl\s)[^|])*\|\s*(sh|bash)/,
   /wget\s+(?!\s)(?:(?!wget\s)[^|])*\|\s*(sh|bash)/,
 ];
+
+/**
+ * Whether `readonly` lets a redirection write to this target, as the parser read it from the line.
+ * Only the null device, the standard streams and a plain path below /tmp/ qualify. A target that is
+ * relative, starts with `~`, holds a `..` segment, or is written with an expansion, a glob, a brace
+ * or a quote the reader cannot resolve is somewhere else as far as the reader can tell: `$$`, the
+ * process number, is the one expansion that is only digits.
+ *
+ * @param {string} target
+ * @returns {boolean}
+ */
+function isReadonlyWriteTarget(target) {
+  // A backslash that ends a line is removed by the shell before it reads on: `2>\<newline>/dev/null` is `2>/dev/null`.
+  const joined = target.replace(/\\\n/g, '');
+  const quoted = /^(["'])(.*)\1$/s.exec(joined);
+  const plain = (quoted ? quoted[2] : joined).replace(/\$\$/g, '1');
+  if (/^\/dev\/(?:null|stdout|stderr)$/.test(plain)) return true;
+  if (!/^\/tmp\/[A-Za-z0-9._+@%=,:/-]+$/.test(plain)) return false;
+  return !/(?:^|\/)\.\.(?:\/|$)/.test(plain);
+}
 
 /**
  * Compile a list of regex source strings into RegExp objects.
@@ -240,6 +278,53 @@ function rewritingCharacter(serverConfig, toolName, command) {
   return why ? { allowed: false, reason: `Command refused on server "${serverConfig.name}": ${why}.` } : null;
 }
 
+// A `windows` server hands the line to PowerShell or cmd.exe, while it is built and read here with the
+// quoting of a Linux shell (GHSA-5cpg-vc9p-rf7p). On a server that checks what runs:
+// PowerShell takes typographic quotes for quotes, and a backslash does not escape a quote there, so
+// `Get-Date "a\"; other; \""` is one command to the check and two to PowerShell.
+const WINDOWS_COMMAND_DIFFERENCE = /[\u2018-\u201e]|\\["']/;
+// A value goes into the line in POSIX quotes, which cmd.exe does not read at all: only characters
+// that mean nothing to either shell are accepted, and no word that would be taken for an option.
+const WINDOWS_PLAIN_VALUE = /^[\p{Ll}\p{Lu}\p{Lt}\p{Lo}\p{M}\p{Nd} _.,:;+=@#~\-/\\*?[\](){}]*$/u;
+const OPTION_WORD = /(^| )-(?=[^ ])/;
+// Their strings reach no command line: SFTP paths, a session's label, a search of the local history.
+const WINDOWS_UNQUOTED_TOOLS = new Set(['ssh_upload', 'ssh_download', 'ssh_session_start', 'ssh_history', 'ssh_tunnel_create']);
+
+/** The first string in the arguments that a Windows shell could read as more than a value. */
+function unsafeWindowsValue(value, name) {
+  if (typeof value === 'string') {
+    return WINDOWS_PLAIN_VALUE.test(value) && !OPTION_WORD.test(value) ? null : name;
+  }
+  if (!value || typeof value !== 'object') return null;
+  for (const [key, inner] of Object.entries(value)) {
+    const found = unsafeWindowsValue(inner, Array.isArray(value) ? name : key);
+    if (found) return found;
+  }
+  return null;
+}
+
+/**
+ * Refuse, on a checked `windows` server, what its shells would read differently from the check.
+ * @returns {{ allowed: false, reason: string } | null}
+ */
+function windowsReading(serverConfig, toolName, command, args) {
+  if (serverConfig?.platform !== 'windows' || !commandsAreChecked(serverConfig)) return null;
+  let why = null;
+  if (COMMAND_BEARING_TOOLS.has(toolName)) {
+    if (typeof command === 'string' && WINDOWS_COMMAND_DIFFERENCE.test(command)) {
+      why = 'the command holds a typographic quote, or a backslash before a quote, which PowerShell does not read as this check does';
+    }
+  } else if (toolName === 'ssh_db_query') {
+    why = 'a query cannot be quoted for a Windows shell';
+  } else if (!WINDOWS_UNQUOTED_TOOLS.has(toolName)) {
+    // `server` names our own configuration entry, it reaches no command line.
+    const rest = Object.fromEntries(Object.entries(args ?? {}).filter(([key]) => key !== 'server'));
+    const name = unsafeWindowsValue(rest, '');
+    if (name) why = `"${name}" holds a character or an option that a Windows shell could read as part of the command`;
+  }
+  return why ? { allowed: false, reason: `Tool "${toolName}" refused on server "${serverConfig.name}" (windows): ${why}.` } : null;
+}
+
 /**
  * Evaluate whether a tool invocation is allowed under the server's policy.
  *
@@ -256,6 +341,8 @@ export function evaluatePolicy(serverConfig, toolName, command, args) {
   // Applies to approval too, which leaves the mode unrestricted.
   const rewritten = rewritingCharacter(serverConfig, toolName, command);
   if (rewritten) return rewritten;
+  const windows = windowsReading(serverConfig, toolName, command, args);
+  if (windows) return windows;
 
   // Backward-compat fast path: no server config, missing mode, or unrestricted mode
   // → identical behavior to pre-v3.5.0. Not a single regex is compiled or matched.
@@ -277,7 +364,7 @@ export function evaluatePolicy(serverConfig, toolName, command, args) {
       // and backticks: `echo $(rm -rf x)` has no space before its `rm`.
       // Each of them as the shell reads it too: `r\<newline>m`, `r""m` and `r${x}m` are `rm`.
       // And as the command it is inside a group: `(rm x)`, `{rm x}` and `if "rm" x` run `rm` (GHSA-c577-5jq9-pqq3).
-      const { finds, unreadable } = commandReadings(command);
+      const { finds, unreadable, writes } = commandReadings(command);
       if (unreadable) {
         return {
           allowed: false,
@@ -289,6 +376,15 @@ export function evaluatePolicy(serverConfig, toolName, command, args) {
         return {
           allowed: false,
           reason: `Command refused on server "${serverConfig.name}" (mode: readonly): matches built-in destructive pattern ${destructive}.`,
+        };
+      }
+      // Where a redirection writes is read from the line, not matched as typed: `~/.ssh/authorized_keys`,
+      // `/tmp/../etc/cron.d/x` and `note` are not absolute paths outside /tmp as typed, and each writes a file.
+      const stray = writes.find(target => !isReadonlyWriteTarget(target));
+      if (stray !== undefined) {
+        return {
+          allowed: false,
+          reason: `Command refused on server "${serverConfig.name}" (mode: readonly): it redirects output to "${stray}", and readonly only lets a redirection write to /dev/null, /dev/stdout, /dev/stderr or a plain path under /tmp/.`,
         };
       }
     }
@@ -328,12 +424,13 @@ export function evaluatePolicy(serverConfig, toolName, command, args) {
     // Each pattern is tested against every command on the line, not the line
     // as a whole: tested against the line, `^docker ps` only checked how it
     // started, and `docker ps; id` passed (GHSA-rfxw-26h6-7w42).
-    const { segments, substitutions, writes, problem } = splitShellCommand(command);
+    const { segments, substitutions, problem } = splitShellCommand(command);
 
     // A DENY pattern is tested on what each command is as typed and on what the
     // shell makes of it: `r""m`, `r\m`, `r${x}m` and a backslash-newline inside the
     // name all run `rm` (GHSA-4fp4-fggm-cf5c). The ALLOW patterns stay on the text as typed.
-    const { finds, unreadable, guessed } = commandReadings(command);
+    // `writes` holds the redirections of the script of `sh -c` and `eval` too, which are a line of their own.
+    const { finds, unreadable, guessed, writes } = commandReadings(command);
     const denied = deny.find(finds);
     if (denied) return refuse(`matches DENY pattern ${denied}`);
 

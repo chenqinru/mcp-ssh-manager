@@ -5,6 +5,279 @@ All notable changes to MCP SSH Manager will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [4.6.0] - 2026-12-25
+
+### Added
+
+- The desktop application can be **paired with an engine on another machine**, and then finds it again by itself after a
+  restart on either side, without a new link ([#229](https://github.com/bvisible/mcp-ssh-manager/issues/229)). Tick *Pair
+  this application with the engine* under *Options → Remote engine* when you connect; nothing changes if you do not. No
+  link is written anywhere: the engine keeps a public key, the application keeps the private one, encrypted with its
+  vault's key, and signs a challenge to get a token for that run of the engine. The engine proves itself first, so that
+  another program on its port is not taken for it. It must start on the same port each time
+  (`ssh-manager control --port 8722`).
+- `ssh-manager control --paired` lists the applications paired with this engine, and `ssh-manager control --unpair <id|all>`
+  removes one, or all. *Options → Remote engine* shows the same list on the engine's own page.
+
+### Fixed
+
+- `ssh_deploy` keeps every backup when the same file is deployed twice within one second. The second copy took the
+  name of the first and replaced it, so the file as it was before both deploys was lost; and since 4.5.1, a second
+  copy that failed removed the first. A name already taken now gets `_2`, `_3` and so on.
+
+### Changed
+
+- Dependencies: hono 4.13.28 in the engine, and semver 7.8.6 in the desktop application, whose updater asked for a
+  version open to a denial of service through a crafted version range
+  ([GHSA-rfgr-cjwv-66j6](https://github.com/advisories/GHSA-rfgr-cjwv-66j6)). The updater never reads a range, only
+  plain versions, so the application was not exposed.
+
+## [4.5.1] - 2026-12-24
+
+### Security
+
+- **`ssh_db_query` no longer lets through functions it means to refuse, nor some that act despite a read-only
+  transaction** ([GHSA-f7v3-cqp6-jrxw](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-f7v3-cqp6-jrxw), reported by wei303bc1). The list of refused functions was compared with the text of the query,
+  and a database reads names its own way: PostgreSQL decodes `U&"pg_read\005ffile"`, `query_to_xml` or `crosstab` run
+  a text put together in the query, and MariaDB takes `load_fıle` for `LOAD_FILE`. Functions such as `dblink_connect`,
+  `pg_drop_replication_slot` or `heap_force_kill` were not on the list. Depending on the rights of the database
+  account, a query could end a session, write, or read a file of the server.
+  **What you may notice**, on PostgreSQL only: an identifier written `U&"…"` is refused, and so are the functions that
+  act on replication slots, the write-ahead log, backups or statistics. `query_to_xml`, `ts_stat`, `ts_rewrite`,
+  `crosstab`, `connectby` and `xpath_table` run when each argument is a plain literal (`'…'` without a backslash,
+  `$$…$$`, a number). The refusal says which function and why.
+- The documentation says where the boundary is: a list cannot know every function of a database, the rights of the
+  database account can.
+
+### Fixed
+
+- **`ssh_deploy` no longer says `✅ backup` when there is none.** Its first step copies the file that is about to be
+  replaced. When that copy failed, the reply said it had been made, and the file was replaced. It failed for every
+  file the SSH user cannot write next to, so for all of `/etc` with an account that uses `sudo`, and on every
+  Windows server. The copy is now retried with `sudo` when the deploy itself uses it, and made with PowerShell on
+  Windows. The reply names the copy, or says that none was kept and why; the deploy goes on, as before.
+  **What you may notice:** `.bak.<date>` files next to files deployed with `sudo`, as documented. Pass `backup: false`
+  in a folder where every file is read, such as `/etc/nginx/sites-enabled/`.
+- `ssh_deploy` to a Windows server is no longer reported as failed once the file is in place, and removes its
+  temporary file. A Windows server reached by an alias is treated as one
+  ([#231](https://github.com/bvisible/mcp-ssh-manager/issues/231), reported by @austempest, fixed by @abhiishek-sharma
+  in [#232](https://github.com/bvisible/mcp-ssh-manager/pull/232)).
+- `ssh_process_manager` with a `filter` searches every process, not only the 20 busiest, and no longer loses the first
+  match: an idle nginx was answered with an empty list. A command that holds quotes is listed, and `info` gives the
+  right start time for a process older than a day (by @abhiishek-sharma in
+  [#234](https://github.com/bvisible/mcp-ssh-manager/pull/234)).
+- A files backup made with `compress: false` can be restored, those made before included. A damaged compressed one is
+  refused before any file is written (by @abhiishek-sharma in
+  [#235](https://github.com/bvisible/mcp-ssh-manager/pull/235)).
+
+## [4.5.0] - 2026-12-24
+
+### Added
+
+- **The desktop application follows an engine on another machine** ([#229](https://github.com/bvisible/mcp-ssh-manager/issues/229)).
+  *Options → Remote engine*: choose the SSH server, paste the link `ssh-manager control` printed there. Its approval
+  requests arrive as notifications here, with the server's name, and its interface opens in its own window. The
+  connection is an SSH forward to the control plane, which still listens on `127.0.0.1` only. It comes back by itself
+  after a drop. The link is kept in memory and never saved. Nothing changes until you connect.
+
+### Fixed
+
+- The Waiting page shows a request raised while its connection to the control plane was down, once it is back. It
+  showed only those announced after that.
+
+## [4.4.16] - 2026-12-22
+
+**A security fix for `windows` servers that check what runs (`readonly`, `restricted` or approval).** What you may
+notice, on those servers only: some values and commands that were sent before are now refused. Linux servers and
+unrestricted Windows servers behave as before. Details in [GHSA-5cpg-vc9p-rf7p](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-5cpg-vc9p-rf7p).
+
+### Security
+
+- **A second command got past `readonly`, `restricted` and approval on a Windows server**
+  ([GHSA-5cpg-vc9p-rf7p](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-5cpg-vc9p-rf7p), reported privately). Command lines were quoted and read as for a Linux shell, while a `windows`
+  server hands them to PowerShell or `cmd.exe`. The report: the `file` of `ssh_tail` and the `database` of
+  `ssh_db_list` left their quoting. Found while fixing it: the same held for other arguments of read-only tools;
+  `cwd` left its PowerShell string through a typographic quote; and in `restricted`, a command given to
+  `ssh_execute` could hold a second one behind `\"` or a typographic quote. Affects 3.5.0 to 4.4.15.
+
+### Changed
+
+On a `windows` server in `readonly`, `restricted` or with approval:
+
+- a value given to a tool other than the command tools may hold letters, digits, spaces and `_ . , : ; + = @ # ~ - /
+  \ * ? [ ] ( ) { }`, and no word starting with `-`. A quote, `&`, `|`, `<`, `>`, `^`, `%`, `!`, `$`, a backtick or
+  a line break is refused, in a folder or file name too. SFTP transfers are not affected;
+- `ssh_db_query` is refused: a query cannot be quoted for a Windows shell;
+- a command holding a typographic quote, or a backslash directly before a quote (`"C:\dir\"`), is refused.
+
+Everywhere on Windows, `cwd` and the default folder are quoted for PowerShell with all five single-quote characters.
+
+`restricted` still reads a command with the rules of a Linux shell. These refusals close the spellings found; on a
+Windows server, anchor your patterns at both ends and keep the SSH account's rights narrow.
+
+## [4.4.15] - 2026-12-20
+
+**A security fix: the MongoDB filter of `ssh_db_query` is read as the mongo shell reads it.** One change you may
+notice: a quoted key in a filter may no longer carry an escape sequence, except a backslash before a quote or before a
+backslash. `{"a.b": 1}`, `{"$gt": 5}`, `{"a\"b": 1}` and every filter with an escape in a *value*
+(`{"s": "line\nbreak"}`) run as before. Details in [GHSA-mpp8-4j3q-mc28](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-mpp8-4j3q-mc28).
+
+### Security
+
+- **A `$where` written with an escape ran JavaScript on the database server through a read-only tool**
+  ([GHSA-mpp8-4j3q-mc28](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-mpp8-4j3q-mc28), reported privately). `checkMongoFilter` refuses the operators that run JavaScript on the server
+  (`$where`, `$function`, `$accumulator`) by the name of a key, and hands the filter on unchanged; the mongo shell then
+  reads it as JavaScript. The checker kept the character after a backslash and decoded nothing, so `"\u0024where"` was
+  the name `u0024where` to it and `$where` to the shell: the plain spelling was refused and the escaped one passed. So
+  did `"\x24where"`, `"$wh\u0065re"`, `"\u{24}where"`, the octal `"\44where"`, a backslash before a line break inside
+  the key, and the same spellings of `$function` and `$accumulator`, at any depth and in either quote. The server then
+  evaluates the JavaScript of the value once per document: an expensive predicate is a load on the database, and the
+  predicate may read any field of the documents it examines. Affects every release from 3.8.6, which added the check,
+  to 4.4.14.
+  A quoted key now carries no escape sequence except `\\`, `\"` and `\'`, which stand for themselves, so there is no
+  decoding left to keep in step with the shell. A key with any other escape (`\n`, `\u00e9`, `\x41`) is refused, with
+  the escape named. A key with an escape cannot be unquoted either: the reader never accepted it.
+- `tests/test-mongo-filter-escapes.js` reads each filter twice, as the checker and as a JavaScript engine, and requires
+  that nothing the checker lets through reads as one of the three operators: 552 spellings built from every escape
+  form and a line continuation in either quote, 4 000 random ones, and the ordinary filters that must still pass.
+
+## [4.4.14] - 2026-12-19
+
+**A security fix: `readonly` reads where a redirection writes, instead of matching how it is spelled.** One change you
+may notice: on a server in `readonly`, a redirection is now allowed only to `/dev/null`, `/dev/stdout`, `/dev/stderr`
+or a plain path below `/tmp/`. `> /tmp/out.txt`, `2>/dev/null`, `2>&1`, `>&2` and `< file` run as before; a redirection
+to a relative name (`> out.txt`), to `~/…`, to a path with `..`, or to `/tmp/$USER.log` is refused. Details in
+[GHSA-j939-75j9-hm29](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-j939-75j9-hm29).
+
+### Security
+
+- **`readonly` let a file be written outside `/tmp`**
+  ([GHSA-j939-75j9-hm29](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-j939-75j9-hm29), reported privately). The docs say a
+  redirect outside `/tmp` is refused, but the built-in list only matched a redirection to an *absolute* path outside
+  `/tmp`, as typed. The shell wrote the same files through other spellings, and every one of them passed:
+  - a target under the home folder (`echo k >> ~/.ssh/authorized_keys`, `>~/x`, `1>~/x`, `2>>~/x`, `&>~/x`, `>|~/x`,
+    `<> ~/x`, `~root/x`);
+  - a path that leaves `/tmp` (`/tmp/../etc/cron.d/x`) or only starts like it (`/tmpevil/x`, `/dev/nullx`,
+    `/dev/null/../../etc/x`);
+  - a name relative to the folder the shell is in (`echo x > note`, `ls 2> err.txt`, `cd /etc && echo x > cron.d/x`);
+  - the same redirections after `exec` (`exec > ~/log`, `exec 3> ~/x`), inside a group, a loop, a substitution, and in
+    the script of `sh -c` and `eval`.
+
+  `readonly` now reads the targets of the redirections from the line, as `restricted` already did, and allows only
+  `/dev/null`, `/dev/stdout`, `/dev/stderr` and a plain path below `/tmp/` (letters, digits and `. _ + @ % = , : -`,
+  no `..` segment). A relative name, `~`, an expansion (`$$`, the process number, is the one allowed), a glob, a brace
+  and a quote the reader cannot resolve are refused. Affects every release from 3.5.0 to 4.4.13.
+- **`restricted` did not read a redirection inside the script of `sh -c` or `eval`.** Where the allowlist admits `sh`,
+  `sh -c 'echo x > ~/x'` was allowed although the same redirection written outside the script is refused. The scripts
+  are read as a line of their own since 4.4.13; their redirections are now refused as well.
+
+### Changed
+
+- **A target cut by a backslash and a newline is read whole**: `ls 2>\⏎/dev/null` writes `/dev/null`, and is
+  allowed in `readonly` and in `restricted` (it was refused in `restricted` as a write to a file named `\`).
+- **A `>` inside `[[ … ]]` or `$(( … ))` is still read as a redirection**, as `restricted` has always read it, so
+  `[[ "$a" > "$b" ]]` and `echo $((3>2))` are now refused in `readonly` too.
+- **`SECURITY.md` lists `security@neoservice.ai`** as the address for reports by e-mail. A reporter's mail to the address
+  it listed before came back as undeliverable.
+- **A launcher is followed for at most 512 words.** `env`, `xargs`, `find -exec` and the like were searched, word by word,
+  for the command they start, once for each launcher on the line: a line of 60 kB made of `-exec` took 3 s a check
+  (20 000 words), and the time grew with the square of the length. It is now linear (20 000 words in 0.2 s). A line with
+  more than 512 words between a launcher and its command is refused in `readonly` and `restricted`, and asked about in
+  `destructive` approval, as any line that cannot be read to the end already was.
+- **What stays out of reach, as before:** a symbolic link already present below `/tmp`, and a file written without a
+  redirection (`cp`, `touch`, `sed -i`, `install`, `ln`), which the list of `readonly` has never named.
+- `tests/test-policy-redirects.js` runs each line in a real shell, in a folder of its own, and checks that
+  `readonly` and `restricted` judge it, and that the ordinary lines still run.
+
+## [4.4.13] - 2026-12-18
+
+**A security fix: `readonly`, `restricted` and approval `destructive` read nine more spellings of a command the way the
+shell runs it.** One change you may notice: a loop whose words come from input, a substitution or a glob is refused in
+`readonly` and `restricted` where one of them stands as the command or as what `git`, `docker`, `systemctl` and the like
+are asked to do (`for v in $(cat list); do git $v …`); the usual loops (`for f in *.log; do tail -n 1 "$f"; done`,
+`while read l; do echo "$l"; done`) run as before. Details in
+[GHSA-fvqx-3723-q9wg](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-fvqx-3723-q9wg).
+
+### Security
+
+- **Nine spellings ran what the plain command is refused for**
+  ([GHSA-fvqx-3723-q9wg](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-fvqx-3723-q9wg), reported by
+  @juckchang). 4.4.10 made the three checks read a command the way the shell runs it, and these were still missed. Each
+  one ran on a server where the same command, written plainly, is refused or asked about:
+  - a redirection to a file written `>|` or `>&` (`echo x >|/srv/data/out`), in `readonly`;
+  - a redirection cut by a backslash and a newline (`git 2>\⏎ /dev/null clean -fd`);
+  - a command behind an assignment whose value holds a blank (`x="a b" git clean "-fd"`);
+  - a launcher called by its path, or followed by `--`, an option or its value (`/usr/bin/env -- "rm" -rf x`,
+    `env -u X "rm"`, `timeout -s KILL 5 "rm"`, `env -S "rm -rf x"`);
+  - `docker container stop x`, and the other management commands (`docker volume rm`, `docker image prune`,
+    `docker compose down`, `docker-compose stop`);
+  - a parameter the line gives a value: `v=clean; git $v -fd`, `for v in clean; do git $v -fd; done`,
+    `set -- clean; git $1 -fd`, `export`, `declare`. These are read as the word they hold, wherever the line uses them.
+    One filled from input (`read v`, `getopts`, `mapfile`), from a substitution (`v=$(…)`) or from a glob cannot be known:
+    `readonly` and `restricted` refuse it where it stands as the command, as what a launcher starts, as the script of
+    `sh -c` or `eval`, or as the first word after `git`, `docker`, `systemctl`, `service`, `apt`, `yum`, `dnf`, `pip`,
+    `npm`. The arguments of a function defined on the line are treated the same way;
+  - approval's `rm` with long options (`rm --recursive --force x`, and the shorter forms GNU `rm` accepts);
+  - the script of `sh -c`, `bash -c`, `eval` and the like, which was read as typed: `sh -c 'r""m -rf x'` ran `rm -rf x`.
+    It is now read as a line of its own, to a depth of four.
+
+  Affects every release from 3.5.0 to 4.4.12 (4.0.0 to 4.4.12 for approval, which does not exist before).
+- **Options in front of a verb are read.** `git -C dir reset --hard`, `apt-get -y install x`, `docker -H host stop x` and
+  `systemctl --user stop x` were not seen by the `readonly` list, which looked for the verb right after the program. Up to
+  six options, each with its value, are read. `git clean -df`, `-fdx`, `-d -f` and `--force`, and `git push -f`, are read
+  as the force options they are.
+- **A command after `do`, `then` or `{` is tested from where it starts** against `DENY_PATTERNS`: `^git\s+clean` did not
+  match `for … ; do git clean -fd; done`.
+
+### Changed
+
+- **`readonly` refuses `docker compose` and `docker-compose` when they stop, remove or restart** (`down`, `rm`, `stop`,
+  `kill`, `restart`, `pause`, `unpause`), the same as `docker stop`. The `docker` management groups (`container`,
+  `image`, `volume`, `network`, `service` and the others) are read for their `rm`, `stop`, `kill`, `restart`, `prune` and
+  `pause`. `docker ps`, `docker logs`, `docker container ls`, `docker compose ps` and `docker compose logs` are unchanged.
+- **A long line is read in time.** The new patterns stop where the same word comes again, and the parameters a line
+  sets are read to 64 combinations. A line with more than that is asked about by approval and refused by `readonly` and
+  `restricted`, as a line that cannot be read to the end already was.
+- **What stays out of reach, as before:** the value of a parameter the line does not set (`git $RESET --hard`, with
+  `RESET` set on the server), a glob, and the text an interpreter runs other than the script of `sh -c` and `eval`
+  (`python -c`, `awk`). Treat `readonly` as protection against accidents and prompt injection of the common form, and
+  give an account of its own to a server in `readonly` or `restricted` mode.
+- `tests/test-policy-forms.js` runs each line in a real shell, with `git`, `docker` and `rm` replaced by programs that
+  only write down how they were called, and checks that the three modes refuse it and that the ordinary lines still run.
+
+## [4.4.12] - 2026-12-17
+
+**A security fix: `ssh-manager sync pull`, the terminal command, no longer copies symbolic links, and the vault refuses an
+authentication tag that is not 16 bytes.** One change you may notice: a pull from the terminal leaves a server's symbolic
+links behind, as an `ssh_sync` pull has since 4.4.9. Details in
+[GHSA-p468-8v3w-f9mx](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-p468-8v3w-f9mx) and
+[GHSA-qc64-rg59-hf8m](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-qc64-rg59-hf8m).
+
+### Security
+
+- **The terminal's `ssh-manager sync pull` no longer writes through a link a server sends**
+  ([GHSA-p468-8v3w-f9mx](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-p468-8v3w-f9mx), reported by
+  @0xluk3). 4.4.9 fixed this for the `ssh_sync` tool; the command of the same name in the terminal still ran
+  `rsync -avz` for a pull, an option that has rsync create a symbolic link it is sent and write the files that follow
+  through it, so a compromised server could reach files of yours outside the destination. The command reads servers from
+  the `.env` only: one kept in the vault or in a TOML file was never reachable by it. Affects every release from 3.2.2,
+  the first that installs the `ssh-manager` command from npm.
+- **The vault and a recovery file refuse an authentication tag that is not 16 bytes**
+  ([GHSA-qc64-rg59-hf8m](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-qc64-rg59-hf8m), reported by
+  @hufng07). Values are encrypted with AES-256-GCM and a 16-byte tag. Node before 26 accepts a tag of 4 to 15 bytes on
+  decryption unless it is told the length, so whoever could write the vault file or a recovery file needed about 2^32
+  tries, not 2^128, to forge a secret. Seen on Node 18 and 24; Node 26 already refuses it. The risk is low: it takes write
+  access to the file, and every try is a decryption that fails. Everything SSH Manager has written carries 16 bytes, so no
+  existing vault or recovery file is affected.
+
+### Changed
+
+- **`ssh-manager sync pull` no longer copies symbolic links.** The other files arrive, and the command says that links are
+  not copied. A push is unchanged. `tests/test-cli-sync.js` runs the real script with a stand-in `rsync` and checks both
+  directions.
+
 ## [4.4.11] - 2026-12-11
 
 **A security fix: `ssh-manager export` no longer writes passwords, key passphrases or sudo passwords.** If you ever ran it

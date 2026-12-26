@@ -18,7 +18,7 @@
 </p>
 
 **About this fork.** Based on [bvisible/mcp-ssh-manager](https://github.com/bvisible/mcp-ssh-manager)
-v4.4.11, this fork adds [tssh support](docs/TSSH.md), selected-server health
+v4.6.0, this fork adds [tssh support](docs/TSSH.md), selected-server health
 checks and bulk imports with configurable permissions. The original project
 and this fork are distributed under the [MIT license](LICENSE).
 
@@ -235,6 +235,25 @@ The `destructive` list is deliberately short. A prompt that cries wolf gets clic
 
 When a request requires approval, a timeout, unreachable socket or disconnected control plane denies it. If nothing is listening, start `ssh-manager control` or the desktop app before retrying. Servers with approval disabled keep working headlessly.
 
+### Follow an engine on another machine
+
+> **New in 4.5.0**, in the desktop application only.
+
+When the engine runs on a server and you sit elsewhere, the desktop application can follow it over SSH. Its approval requests reach you as notifications on your own machine, and its interface opens in a window of its own, whose title bar names the server.
+
+1. On the server, run `ssh-manager control --port 8722`. It prints a link and keeps running.
+2. On your machine, add that server under *Servers* if it is not there yet.
+3. Open *Options → Remote engine*, choose the server and paste the link.
+
+The control plane still listens on `127.0.0.1` only: nothing is opened on the server's network, and the SSH server has to allow port forwarding. Credentials, configuration and audit logs stay on the server. Your own machine's engine keeps working as before.
+
+- **The link is a key to that engine.** It changes each time `ssh-manager control` starts, and the application keeps it in memory only: paste it again after you restart either side, unless you pair them.
+- **To connect once and for all**, tick *Pair this application with the engine* before you connect. The application then finds the engine again by itself after a restart on either side. No link is kept: the engine stores a public key in its folder, `~/.ssh-manager`, and the application keeps the private one, encrypted like the passwords of its vault. The engine also proves that it is the one you paired, before anything is sent to it or shown from it. Its own key for that is in the same folder, unencrypted: whoever reads it could pass for the engine, but could not approve anything on it. The engine has to start on the same port each time, hence `--port` in step 1.
+- **To end a pairing**, choose *Forget this engine* in the application, or remove the application on the server: in *Options → Remote engine* of its own interface, or with `ssh-manager control --paired`, which lists the paired applications, and `ssh-manager control --unpair <id>`. It is cut off within seconds, and needs a link to come back. If that machine is lost or stolen, restart the engine too: the link it was paired with works until then.
+- **When the connection drops**, the application reconnects by itself and shows what was asked meanwhile. A request nobody answers in time is denied, as always.
+- **With Docker**, the control plane's port must be reachable from the server's own `127.0.0.1`. On a Linux host, that is the case with `--network host`. A published port (`-p`) is not enough, because the control plane listens inside the container only. A pairing lasts as long as the container's `~/.ssh-manager` folder: keep it on a volume.
+- One remote engine at a time.
+
 ### See what it's doing, while it does it
 
 <p align="center">
@@ -343,7 +362,7 @@ The agent is told why and which tool to use instead (`ssh_execute`, `ssh_upload`
 
 - **Your sudo password never reaches the remote command line.** It travels on the SSH channel's stdin, so it isn't visible in `ps`, in `/proc/<pid>/cmdline`, or in an `auditd` trail — unlike the `echo "$pass" | sudo -S` pattern common in this category ([upstream issue #34](https://github.com/bvisible/mcp-ssh-manager/issues/34)).
 - **Every shell argument is quoted** through one central helper, with a test that drives **340 builder × argument × payload combinations** through a real shell to prove none of them execute.
-- **Read-only SQL is enforced, not suggested.** `ssh_db_query` refuses anything that isn't a `SELECT`, runs it inside a read-only transaction, and never lets the `psql` or `mysql` client read it as a script, where their own commands (`\!`) would reach a shell. A MySQL query is therefore one line, without backslashes.
+- **Read-only SQL is enforced, not suggested.** `ssh_db_query` refuses anything that isn't a `SELECT`, runs it inside a read-only transaction, and never lets the `psql` or `mysql` client read it as a script, where their own commands (`\!`) would reach a shell. A MySQL query is therefore one line, without backslashes. Functions that read files or act on the server are refused by name; a list cannot know every function of a database, so give the tool [an account that can only read](docs/SECURITY_MODES.md#what-a-query-can-reach).
 - **Vulnerabilities are published, not buried.** [SECURITY.md](SECURITY.md) has the reporting process and every advisory already fixed — including the six in v3.8.6, among them a command injection on the machine running the server, triggered by any SSH server it connects to.
 - **Reproducible installs.** The lockfile is committed, CI installs with `npm ci`, and a test enforces that every dependency resolves to registry.npmjs.org with an integrity hash and no unreviewed install scripts.
 
@@ -721,6 +740,22 @@ The hero animation ships twice, light and dark, swapped by `<picture>` on `prefe
 ---
 
 ## Upstream release history
+
+**[4.6.0](https://github.com/bvisible/mcp-ssh-manager/releases/tag/v4.6.0) — pair the desktop application with an engine on another machine, once.** 4.5.0 let the application follow an engine elsewhere, but asked for a new link each time that engine or the application restarted. Tick *Pair this application with the engine* when you connect, and the application finds it again by itself ([#229](https://github.com/bvisible/mcp-ssh-manager/issues/229), asked by @rortonuk). The engine must start on the same port each time (`ssh-manager control --port 8722`). `ssh-manager control --paired` lists the paired applications, `--unpair <id|all>` removes them. Nothing changes if you do not tick the box. Also: `ssh_deploy` keeps every backup when the same file is deployed twice within one second.
+
+**[4.5.1](https://github.com/bvisible/mcp-ssh-manager/releases/tag/v4.5.1) — a security fix: `ssh_db_query` reads the names in a query as the database reads them.** The functions it refuses were looked for in the text of the query, so `U&"pg_read\005ffile"`, a name put together inside `query_to_xml` or `crosstab`, or MariaDB's `load_fıle` went through, and some functions that act despite a read-only transaction were not refused ([GHSA-f7v3-cqp6-jrxw](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-f7v3-cqp6-jrxw), reported by wei303bc1). An ordinary `crosstab('SELECT …')` still answers. Give the tool [a database account that can only read](docs/SECURITY_MODES.md#what-a-query-can-reach). Also: `ssh_deploy` makes the backup it announces, with `sudo` and on Windows, and says when there is none; and three fixes by @abhiishek-sharma: deploying to Windows ([#231](https://github.com/bvisible/mcp-ssh-manager/issues/231), reported by @austempest), the `filter` of `ssh_process_manager`, and restoring an uncompressed files backup.
+
+**[4.5.0](https://github.com/bvisible/mcp-ssh-manager/releases/tag/v4.5.0) — the desktop application follows an engine on another machine.** *Options → Remote engine*: choose the SSH server, paste the link `ssh-manager control` printed there. Its approval requests reach you as notifications on your own machine, and its interface opens in a window of its own. The control plane still listens on `127.0.0.1` only, the application reaches it through SSH ([#229](https://github.com/bvisible/mcp-ssh-manager/issues/229), asked by @rortonuk). Nothing changes until you connect. Also: the Waiting page shows a request raised while its connection was down.
+
+**[4.4.16](https://github.com/bvisible/mcp-ssh-manager/releases/tag/v4.4.16) — a security fix for Windows servers in `readonly`, `restricted` or with approval.** Lines were quoted and checked as for a Linux shell, while a `windows` server reads them with PowerShell or `cmd.exe`, so a file name, a database name, a folder or a command could carry a second command ([GHSA-5cpg-vc9p-rf7p](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-5cpg-vc9p-rf7p), reported privately). On such a server, values with shell characters and commands with typographic quotes or a backslash before a quote are now refused. Linux servers and unrestricted servers behave as before.
+
+**[4.4.15](https://github.com/bvisible/mcp-ssh-manager/releases/tag/v4.4.15) — a security fix: the MongoDB filter of `ssh_db_query` reads a key as the shell does.** The check refused `$where`, `$function` and `$accumulator` by the name of a key, but read `"\u0024where"` as `u0024where` while the mongo shell reads it as `$where`, so the escaped spelling ran JavaScript on the server through a read-only tool ([GHSA-mpp8-4j3q-mc28](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-mpp8-4j3q-mc28), reported privately). A quoted key may now carry no escape except a backslash before a quote or a backslash; `\u0024`, `\x24`, `\u{24}`, an octal escape and a backslash before a line break are refused. A value is unchanged, and so is every ordinary filter.
+
+**[4.4.14](https://github.com/bvisible/mcp-ssh-manager/releases/tag/v4.4.14) — a security fix: `readonly` reads where a redirection writes.** Its built-in list refused a redirection to an absolute path outside `/tmp` and nothing else, so on a server in `readonly` a file could still be written through `>> ~/.ssh/authorized_keys`, `> /tmp/../etc/cron.d/x`, `> /tmpevil/x` or a bare name such as `> note`, which lands in the folder the shell is in ([GHSA-j939-75j9-hm29](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-j939-75j9-hm29), reported privately). `readonly` now allows a redirection only to `/dev/null`, `/dev/stdout`, `/dev/stderr` or a plain path below `/tmp/`. `restricted` also reads a redirection inside the script of `sh -c` and `eval`. A redirection to `/tmp/$USER.log` or to a path with `..` is now refused in `readonly`; `> /tmp/out.txt`, `2>/dev/null` and `2>&1` run as before.
+
+**[4.4.13](https://github.com/bvisible/mcp-ssh-manager/releases/tag/v4.4.13) — a security fix: `readonly`, `restricted` and approval `destructive` read nine more spellings of a command the way the shell runs it.** After 4.4.10 each of them still ran on a server where the plain command is refused or asked about: a redirection written `>|`, one cut by a backslash and a newline, a command behind an assignment whose value holds a blank, a launcher called by its path (`/usr/bin/env -- "rm"`), `docker container stop`, a parameter the line sets (`v=clean; git $v -fd`, `for`, `set --`, `read`, a function's arguments), `rm --recursive --force`, and a quoted name inside the script of `sh -c` ([GHSA-fvqx-3723-q9wg](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-fvqx-3723-q9wg), reported by @juckchang). The script of `sh -c` and `eval` is now read as a line of its own, and options in front of a verb (`git -C dir reset --hard`, `apt-get -y install`, `docker -H host stop`) are read. A loop that takes its words from input or a substitution is refused only where one of them stands as the command or as what `git`, `docker` or `systemctl` is asked to do.
+
+**[4.4.12](https://github.com/bvisible/mcp-ssh-manager/releases/tag/v4.4.12) — a security fix: `ssh-manager sync pull`, the terminal command, no longer copies symbolic links.** 4.4.9 fixed this for the `ssh_sync` tool, but the command of the same name in the terminal still let a compromised server plant a link and write through it ([GHSA-p468-8v3w-f9mx](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-p468-8v3w-f9mx), reported by @0xluk3). A pull from the terminal now leaves links behind, as `ssh_sync` does. Also: the vault and a recovery file refuse an authentication tag that is not 16 bytes ([GHSA-qc64-rg59-hf8m](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-qc64-rg59-hf8m), reported by @hufng07); low risk, and no existing file is affected.
 
 **[4.4.11](https://github.com/bvisible/mcp-ssh-manager/releases/tag/v4.4.11) — a security fix: `ssh-manager export` no longer writes passwords.** An export to `.env` or `.toml` wrote each server's password, key passphrase and sudo password in clear, the ones held in the encrypted vault included, while the command said that no password is included ([GHSA-pvxm-ghmq-49mq](https://github.com/bvisible/mcp-ssh-manager/security/advisories/GHSA-pvxm-ghmq-49mq), reported by @agerescue). It now leaves the three out, as the `.csv` and `.xlsx` exports always did. **If you exported to `.env` or `.toml` with an earlier release, that file holds your passwords: delete it, and change them if it was shared or committed.** Also: the FileZilla import reads a site's remote directory as the path it stands for (#211, by @agerescue).
 

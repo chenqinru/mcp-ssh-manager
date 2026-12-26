@@ -20,6 +20,7 @@ import { ServerConfigManager } from './server-config-manager.js';
 import {
   getTempFilename,
   buildDeploymentStrategy,
+  describeBackup,
   detectDeploymentNeeds
 } from './deploy-helper.js';
 import {
@@ -158,7 +159,7 @@ import { loadToolConfig, isToolEnabled } from './tool-config-manager.js';
 import { evaluatePolicy } from './policy.js';
 import { buildBackgroundCommand, parseBackgroundStart } from './background-job.js';
 import { needsApproval, isControlPlaneListening, requestDecision, buildRequest, defaultSocketPath, isApprovalExempt, isReadOnlyAction, HANDLER_GATED_TOOLS } from './approval.js';
-import { shellQuote, shellPath, safeInteger, withRemoteTimeout, positional, databaseName } from './shell-quote.js';
+import { shellQuote, shellPath, safeInteger, withRemoteTimeout, positional, databaseName, powershellQuote } from './shell-quote.js';
 import { openStream, streamSocketPath } from './live-stream.js';
 import { transferPolicy, confineLocalPath } from './transfer-paths.js';
 import { ownFiles, writeTarget, syncTarget } from './own-files.js';
@@ -824,8 +825,7 @@ registerToolConditional(
       let fullCommand;
       if (workingDir) {
         if (platform === 'windows') {
-          const escapedDir = workingDir.replace(/'/g, '\'\'');
-          fullCommand = `Set-Location -LiteralPath '${escapedDir}'; ${expandedCommand}`;
+          fullCommand = `Set-Location -LiteralPath ${powershellQuote(workingDir)}; ${expandedCommand}`;
         } else {
           fullCommand = `cd -- ${shellPath(workingDir)} && ${expandedCommand}`;
         }
@@ -2216,8 +2216,7 @@ registerToolConditional(
           if (workingDir) {
             if (platform === 'windows') {
               // Single-quote escaping: replace ' with '' (PowerShell convention)
-              const escapedDir = workingDir.replace(/'/g, '\'\'');
-              fullCommand = `Set-Location -LiteralPath '${escapedDir}'; ${command}`;
+              fullCommand = `Set-Location -LiteralPath ${powershellQuote(workingDir)}; ${command}`;
             } else {
               fullCommand = `cd -- ${shellPath(workingDir)} && ${command}`;
             }
@@ -2505,7 +2504,7 @@ registerToolConditional(
 registerToolConditional(
   'ssh_deploy',
   {
-    description: 'Deploys a list of local files to remote paths on the named server, uploading each to a temporary location first and then moving it into place. Mutates remote state. By default it backs up any existing target file before overwriting; backup can be disabled per call. Options can set owner and permissions, supply a sudo password, and give a shell command to run afterward (restart, for example "sudo systemctl restart nginx"), which runs as written on the server as the SSH user and is shown in full to whoever approves the deploy. On a server with a transferRoot every local file must be inside that folder. Detects sensible owner and permission defaults from the remote path. Runs pre and post deploy hooks. Blocked entirely on servers in readonly or restricted security mode.',
+    description: 'Deploys a list of local files to remote paths on the named server, uploading each to a temporary location first and then moving it into place. Mutates remote state. By default it copies any existing target file before overwriting; the reply names the copy, or says that none was made and why. backup can be disabled per call. Options can set owner and permissions, supply a sudo password, and give a shell command to run afterward (restart, for example "sudo systemctl restart nginx"), which runs as written on the server as the SSH user and is shown in full to whoever approves the deploy. On a server with a transferRoot every local file must be inside that folder. Detects sensible owner and permission defaults from the remote path. Runs pre and post deploy hooks. Blocked entirely on servers in readonly or restricted security mode.',
     inputSchema: {
       server: z.string().describe('Server name or alias'),
       files: z.array(z.object({
@@ -2526,7 +2525,8 @@ registerToolConditional(
     try {
       // With a transferRoot on the server every local file must be inside it, as for
       // ssh_upload. All of them are checked before the first one is sent or any hook runs.
-      const policy = transferPolicy(await getServerConfig(server), 'ssh_deploy');
+      const serverConfig = await getServerConfig(server);
+      const policy = transferPolicy(serverConfig, 'ssh_deploy');
       const sources = files.map(file => (policy ? confineLocalPath(policy, file.local, { direction: 'read' }) : file.local));
       const ssh = await getConnection(server);
 
@@ -2548,7 +2548,8 @@ registerToolConditional(
         const deployOptions = {
           ...options,
           owner: options.owner || needs.suggestedOwner,
-          permissions: options.permissions || needs.suggestedPerms
+          permissions: options.permissions || needs.suggestedPerms,
+          platform: serverConfig.platform
         };
 
         const strategy = buildDeploymentStrategy(file.remote, deployOptions);
@@ -2558,21 +2559,25 @@ registerToolConditional(
         results.push(`✅ Uploaded ${path.basename(file.local)} to temp location`);
 
         // Execute deployment strategy
-        const deployServers = await loadServerConfig();
-        const deployServerConfig = deployServers[server.toLowerCase()];
+        // step.stdin carries the sudo password for steps that need it, so it
+        // never reaches the remote command line (issue #34).
+        const run = ({ command, stdin }) => execCommandWithTimeout(
+          ssh,
+          command.replace('{{tempFile}}', () => shellQuote(tempFile)),
+          { platform: serverConfig.platform, stdin: stdin ?? null },
+          15000
+        );
         for (const step of strategy.steps) {
-          const command = step.command.replace('{{tempFile}}', () => shellQuote(tempFile));
+          let result = await run(step);
 
-          // step.stdin carries the sudo password for steps that need it, so it
-          // never reaches the remote command line (issue #34).
-          const result = await execCommandWithTimeout(
-            ssh,
-            command,
-            { platform: deployServerConfig?.platform, stdin: step.stdin ?? null },
-            15000
-          );
+          // A backup that failed does not stop the deploy, but it is said.
+          if (step.type === 'backup') {
+            if (result.code !== 0 && step.retry) result = await run(step.retry);
+            results.push(describeBackup(file.remote, result));
+            continue;
+          }
 
-          if (result.code !== 0 && step.type !== 'backup') {
+          if (result.code !== 0) {
             throw new Error(`${step.type} failed: ${result.stderr}`);
           }
 
@@ -2670,15 +2675,13 @@ registerToolConditional(
       const platform = serverConfig?.platform || 'linux';
       if (cwd) {
         if (platform === 'windows') {
-          const escapedDir = cwd.replace(/'/g, '\'\'');
-          fullCommand = `Set-Location -LiteralPath '${escapedDir}'; ${fullCommand}`;
+          fullCommand = `Set-Location -LiteralPath ${powershellQuote(cwd)}; ${fullCommand}`;
         } else {
           fullCommand = `cd -- ${shellPath(cwd)} && ${fullCommand}`;
         }
       } else if (serverConfig?.defaultDir) {
         if (platform === 'windows') {
-          const escapedDir = serverConfig.defaultDir.replace(/'/g, '\'\'');
-          fullCommand = `Set-Location -LiteralPath '${escapedDir}'; ${fullCommand}`;
+          fullCommand = `Set-Location -LiteralPath ${powershellQuote(serverConfig.defaultDir)}; ${fullCommand}`;
         } else {
           fullCommand = `cd -- ${shellPath(serverConfig.defaultDir)} && ${fullCommand}`;
         }
@@ -5138,7 +5141,7 @@ registerToolConditional(
 registerToolConditional(
   'ssh_db_query',
   {
-    description: 'Runs a read-only query against a remote database. For mysql and postgresql it is strictly limited to one SELECT statement: the query must begin with SELECT, and INTO, file functions, and any insert, update, delete, drop, create, alter, truncate, grant, revoke, or exec keyword are rejected before execution; it then runs inside a read-only transaction, so the database itself refuses any write. For mongodb it runs a find() and requires the collection parameter; the query must be a filter document (JSON or mongo shell syntax such as ObjectId("…")), and $where, $function and $accumulator are refused. Returns the raw command output as text.',
+    description: 'Runs a read-only query against a remote database. For mysql and postgresql it is strictly limited to one SELECT statement: the query must begin with SELECT, and INTO, file functions, and any insert, update, delete, drop, create, alter, truncate, grant, revoke, or exec keyword are rejected before execution; it then runs inside a read-only transaction, so the database itself refuses any write. On postgresql, functions that act on the server anyway (replication slots, write-ahead log, statistics, dblink) are refused, and those that run a query given as text (crosstab, query_to_xml, ts_stat) take plain literals only. For mongodb it runs a find() and requires the collection parameter; the query must be a filter document (JSON or mongo shell syntax such as ObjectId("…")), and $where, $function and $accumulator are refused. Returns the raw command output as text.',
     inputSchema: {
       server: z.string().describe('Server name'),
       type: z.enum(['mysql', 'postgresql', 'mongodb'])

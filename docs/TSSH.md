@@ -120,6 +120,7 @@ SSH_SERVER_PRODUCTION_DEFAULT_DIR=/srv/app
   交互终端各自保留一个 PTY/tssh 进程，SFTP 连接按原页面连接池规则复用，空闲或关闭时释放。
 - 当前使用 TCP；MCP 持久会话（`ssh_session_*`）、rsync、部署、隧道、主机密钥管理及
   `ssh_tail` 的跟随模式仍会明确拒绝；不会回退到其他 SSH 实现。页面交互终端不等于 MCP 持久会话。
+- 桌面应用的「远程引擎」需要 SSH 端口转发，请选择使用内置 SSH 后端的服务器条目。
 - 固定禁用配置中的 `RemoteCommand`、`LocalCommand`、端口转发和 trzsz 自动传输，
   以便只执行当前请求的命令、终端或 SFTP 操作。tssh 配置文件和它引用的本地程序仍属于可信的本机配置。
 - 使用 `StrictHostKeyChecking=yes`，不自动接受新密钥；信任由 tssh 的 known_hosts

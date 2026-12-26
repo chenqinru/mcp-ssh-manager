@@ -25,7 +25,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
+          - os: macos-15-intel
             platform: darwin
             command: build:mac
           - os: windows-latest
@@ -158,7 +158,16 @@ jobs:
         run: npm run build:linux -- --publish never
       - name: Smoke test packaged macOS app
         if: matrix.platform == 'darwin'
-        run: node scripts/smoke-desktop.mjs "desktop/electron/dist/mac-arm64/SSH Manager.app/Contents/MacOS/SSH Manager"
+        shell: bash
+        run: |
+          for executable in desktop/electron/dist/mac*/'SSH Manager.app/Contents/MacOS/SSH Manager'; do
+            if [ -f "$executable" ] && [ "$(lipo -archs "$executable")" = x86_64 ]; then
+              node scripts/smoke-desktop.mjs "$executable"
+              exit 0
+            fi
+          done
+          echo '::error::The packaged Intel macOS application is missing.'
+          exit 1
       # Ordinary use must preserve a Developer ID signature when provided.
       - name: Verify macOS distribution
         if: matrix.platform == 'darwin'
